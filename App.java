@@ -1,4 +1,5 @@
 import com.sun.net.httpserver.HttpServer; // HttpServer（Javaに付属するWebサーバー）を使えるようにします。
+import com.sun.net.httpserver.HttpExchange; // ★依頼追跡 HttpExchange（1回分の通信）を、補助メソッドの引数で使えるようにします。
 import java.net.InetSocketAddress; // InetSocketAddress（通信の待ち受け先を表すもの）を使えるようにします。
 import java.net.URLDecoder; // URLDecoder（記号の並びを元の文字に戻す道具）を使えるようにします。
 import java.util.List; // List（いくつもの値を順番に入れておける入れ物）を使えるようにします。
@@ -51,13 +52,33 @@ class Todo { // ★変更 Todoクラス（Todo1件分の部品の設計図）で
     } // ★追加
 } // ★変更 Todoクラスはここまでです。
 
+class Request { // ★依頼追跡 依頼1件分の部品の設計図です。DBのrequests表の1行を入れておきます。
+    final int id; // ★依頼追跡 依頼の番号（伝票番号のもと）です。
+    final String body; // ★依頼追跡 依頼の中身です。
+    final String ai; // ★依頼追跡 宛先AI（gemini／chatgpt／claude／muse）です。
+    final String status; // ★依頼追跡 状態（受付／持参済み／受け取り済み）です。
+    final String note; // ★依頼追跡 返事のメモやチャットのURLです。空のこともあります。
+
+    Request(int id, String body, String ai, String status, String note) { // ★依頼追跡 newのときに5つの値を受け取ります。
+        this.id = id; // ★依頼追跡 番号を入れます。
+        this.body = body; // ★依頼追跡 中身を入れます。
+        this.ai = ai; // ★依頼追跡 宛先AIを入れます。
+        this.status = status; // ★依頼追跡 状態を入れます。
+        this.note = note; // ★依頼追跡 メモを入れます。
+    } // ★依頼追跡
+
+    String ticket() { // ★依頼追跡 伝票番号（例：#0001）を作るメソッドです。
+        return String.format("#%04d", id); // ★依頼追跡 idを4桁（足りない分は0で埋める）にして、先頭に#を付けます。
+    } // ★依頼追跡
+} // ★依頼追跡 Requestクラスはここまでです。
+
 public class App { // Appクラス（処理をまとめるまとまり）です。ファイル名はApp.javaにします。
     static List<Todo> todos = new ArrayList<>(); // ★変更 Todoを貯める入れ物（List）です。中身をStringからTodoに変え、mainの外（クラス直下）に置きます。staticは「Appクラスにひとつだけある」という意味です。
     static int nextId = 1; // ★変更 次に追加するTodoに振る番号です。1から始めます。
     static List<Todo> trash = new ArrayList<>(); // ★追加 済フォルダ（削除したTodoをしばらく置いておく入れ物）です。todosとは別のListです。
     static final int KEEP_DAYS = 30; // ★追加 済フォルダに置いておく日数（30日）です。static finalは「Appクラスにひとつだけあって、一度決めたら変えない値」という意味で、定数（決まった値）と呼びます。定数の名前は、全部大文字で単語を_でつなぐのが習慣です。
     static final Path CSV_FILE = Path.of("todos.csv"); // ★変更 前の保存先（todos.csv）です。今は、初めての起動でDBへ移すときだけ読みます。
-    static final Path DB_FILE = Path.of("todos.db"); // ★追加 SQLiteのデータベースファイル（todos.db）の場所です。起動したフォルダの中に作られます。
+    static Path DB_FILE = Path.of("todos.db"); // ★依頼追跡で変更 SQLiteのデータベースファイルの場所です。ふだんはtodos.dbですが、起動時の引数で変えられるようにfinalを外しました。
     static Connection conn; // ★追加 データベースとつながっている線です。起動時に1本つないで、ずっと使い回します。
 
     static void openDb() throws IOException, SQLException { // ★追加 データベースにつなぎ、表（テーブル）を用意するメソッドです。
@@ -67,6 +88,10 @@ public class App { // Appクラス（処理をまとめるまとまり）です�
                 "CREATE TABLE IF NOT EXISTS todos (id INTEGER PRIMARY KEY, done INTEGER NOT NULL, title TEXT NOT NULL)")) { // ★追加 todos表が無いときだけ作ります。IF NOT EXISTSなので、すでにあれば何もしません（データは消えません）。
             ps.executeUpdate(); // ★追加 上のSQLを実行します。
         } // ★追加 tryの( )に書いたものは、ここで自動で片付け（close）られます。
+        try (PreparedStatement ps = conn.prepareStatement(
+                "CREATE TABLE IF NOT EXISTS requests (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT NOT NULL, ai TEXT NOT NULL, status TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)")) { // ★依頼追跡 requests表が無いときだけ作ります。AUTOINCREMENTで、消した番号を使い回しません。todos表には触りません。
+            ps.executeUpdate(); // ★依頼追跡 上のSQLを実行します。
+        } // ★依頼追跡
         if (firstTime && Files.exists(CSV_FILE)) { // ★追加 初めての起動で、しかもtodos.csvがあるときだけ、
             for (String line : Files.readAllLines(CSV_FILE, StandardCharsets.UTF_8)) { // ★追加 todos.csvをUTF-8で1行ずつ読みます（todos.csvは消しません）。
                 String[] parts = line.split(",", 3); // ★追加 最初の2つのカンマだけで「id」「done」「title」に区切ります。
@@ -152,9 +177,208 @@ public class App { // Appクラス（処理をまとめるまとまり）です�
         return sb.toString(); // ★追加 直し終わった文字列を返します。
     } // ★追加
 
+    // ===== ここから 依頼の追跡（/desk） =====
+    // ----- 振り分けのルール（書き換えるときは、この囲みの中だけ直します） -----
+    static final String[][] NAME_RULES = { // ★依頼追跡 宛名→AIの表です。依頼の先頭がこの宛名なら、そのAIにします。英字は大文字・小文字を区別しません。
+        {"ジェミニ", "gemini"}, {"Gemini", "gemini"}, // ★依頼追跡 ジェミニ／Gemini → gemini
+        {"クロード", "claude"}, {"Claude", "claude"}, // ★依頼追跡 クロード／Claude → claude
+        {"チャットGPT", "chatgpt"}, {"ChatGPT", "chatgpt"}, {"GPT", "chatgpt"}, // ★依頼追跡 チャットGPT／ChatGPT／GPT → chatgpt
+        {"ミューズ", "muse"}, {"Muse", "muse"}, // ★依頼追跡 ミューズ／Muse → muse
+    }; // ★依頼追跡
+    static final String[][] WORD_RULES = { // ★依頼追跡 言葉→AIの表です。宛名がないとき、上から順に調べ、最初に含まれていたもので決めます。
+        {"直して", "claude"}, {"推敲", "claude"}, {"判断", "claude"}, {"コード", "claude"}, // ★依頼追跡 → claude
+        {"調べて", "chatgpt"}, {"まとめて", "chatgpt"}, {"比べて", "chatgpt"}, // ★依頼追跡 → chatgpt
+        {"探して", "muse"}, {"予約", "muse"}, {"買って", "muse"}, // ★依頼追跡 → muse
+        {"入れて", "gemini"}, {"覚えて", "gemini"}, {"予定", "gemini"}, {"リマインド", "gemini"}, // ★依頼追跡 → gemini
+    }; // ★依頼追跡
+    static final String DEFAULT_AI = "gemini"; // ★依頼追跡 どのルールにも当たらないときの宛先です。
+    // ----- 振り分けのルールはここまで -----
+
+    static final String[] AIS = {"gemini", "chatgpt", "claude", "muse"}; // ★依頼追跡 宛先にできるAIの名前です。宛先を選ぶ欄もこの順に並べます。
+    static final String STATUS_NEW = "受付"; // ★依頼追跡 出したばかりの状態です。
+    static final String STATUS_SENT = "持参済み"; // ★依頼追跡 「速達」を押したあとの状態です。
+    static final String STATUS_DONE = "受け取り済み"; // ★依頼追跡 「受け取った」を押したあとの状態です。
+
+    static String[] route(String text) { // ★依頼追跡 依頼の文から宛先AIを決め、{宛先AI, 宛名を取り除いた中身} の2つを返すメソッドです。AIは使わず、上の表だけで決めます。
+        for (String[] rule : NAME_RULES) { // ★依頼追跡 宛名の表を上から1つずつ見ます。
+            String name = rule[0]; // ★依頼追跡 調べる宛名です。
+            if (text.regionMatches(true, 0, name, 0, name.length())) { // ★依頼追跡 文の先頭が宛名と同じか調べます。trueは「大文字・小文字を区別しない」という意味です。
+                int i = name.length(); // ★依頼追跡 宛名のすぐ後ろの位置です。
+                while (i < text.length() && isSeparator(text.charAt(i))) { // ★依頼追跡 宛名の直後に「、」「,」「:」や空白が続くあいだは、
+                    i++; // ★依頼追跡 1文字ずつ読み飛ばします。
+                } // ★依頼追跡
+                return new String[] {rule[1], text.substring(i)}; // ★依頼追跡 宛名で決めたAIと、宛名と区切りを取り除いた残りを返します。
+            } // ★依頼追跡
+        } // ★依頼追跡
+        for (String[] rule : WORD_RULES) { // ★依頼追跡 宛名がなかったので、言葉の表を上から1つずつ見ます。
+            if (text.contains(rule[0])) { // ★依頼追跡 その言葉が文に含まれていたら、
+                return new String[] {rule[1], text}; // ★依頼追跡 そのAIにします。中身はそのままです。
+            } // ★依頼追跡
+        } // ★依頼追跡
+        return new String[] {DEFAULT_AI, text}; // ★依頼追跡 どれにも当たらなければgeminiにします。
+    } // ★依頼追跡
+
+    static boolean isSeparator(char c) { // ★依頼追跡 宛名の直後で取り除く文字（「、」「,」「:」と空白）かどうかを調べるメソッドです。
+        return c == '、' || c == ',' || c == ':' || Character.isWhitespace(c); // ★依頼追跡 Character.isWhitespaceは半角・全角の空白どちらにもtrueを返します。
+    } // ★依頼追跡
+
+    static void insertRequest(String body, String ai) throws IOException { // ★依頼追跡 【登録】依頼を1件、状態「受付」でrequests表に入れるメソッドです。番号はDBが自動で振ります。
+        try (PreparedStatement ps = conn.prepareStatement(
+                "INSERT INTO requests (body, ai, status, note, created_at, updated_at) VALUES (?, ?, ?, '', datetime('now','localtime'), datetime('now','localtime'))")) { // ★依頼追跡 idは書かないので、AUTOINCREMENTで続きの番号になります。日時は今の時刻です。
+            ps.setString(1, body); // ★依頼追跡 1つ目の?に中身を入れます。
+            ps.setString(2, ai); // ★依頼追跡 2つ目の?に宛先AIを入れます。
+            ps.setString(3, STATUS_NEW); // ★依頼追跡 3つ目の?に「受付」を入れます。
+            ps.executeUpdate(); // ★依頼追跡 実行します。
+        } catch (SQLException e) { // ★依頼追跡 DBで問題が起きたら、
+            throw new IOException(e); // ★依頼追跡 IOExceptionに包んで伝えます（既存のinsertTodoと同じやり方です）。
+        } // ★依頼追跡
+    } // ★依頼追跡
+
+    static void updateRequest(int id, String column, String value) throws IOException { // ★依頼追跡 【更新】指定した番号の依頼の、1つの列（ai／status／note）を書き換え、updated_atも今の時刻にするメソッドです。
+        if (!column.equals("ai") && !column.equals("status") && !column.equals("note")) { // ★依頼追跡 列の名前はSQLに直接入るので、決まった3つ以外は受け付けません。
+            throw new IllegalArgumentException(column); // ★依頼追跡 決まった3つ以外なら、プログラムの間違いとして止めます。
+        } // ★依頼追跡
+        try (PreparedStatement ps = conn.prepareStatement(
+                "UPDATE requests SET " + column + " = ?, updated_at = datetime('now','localtime') WHERE id = ?")) { // ★依頼追跡 値は?で渡すので、入力された文字がSQLに混ざりません。
+            ps.setString(1, value); // ★依頼追跡 1つ目の?に新しい値を入れます。
+            ps.setInt(2, id); // ★依頼追跡 2つ目の?に書き換える依頼の番号を入れます。
+            ps.executeUpdate(); // ★依頼追跡 実行します。
+        } catch (SQLException e) { // ★依頼追跡
+            throw new IOException(e); // ★依頼追跡
+        } // ★依頼追跡
+    } // ★依頼追跡
+
+    static List<Request> loadRequests() throws IOException { // ★依頼追跡 【取得】依頼を新しい順（番号の大きい順）に全部読み出すメソッドです。
+        List<Request> list = new ArrayList<>(); // ★依頼追跡 読み出した依頼をためる入れ物です。
+        try (PreparedStatement ps = conn.prepareStatement("SELECT id, body, ai, status, note FROM requests ORDER BY id DESC"); // ★依頼追跡 DESCは「大きい順」です。
+             ResultSet rs = ps.executeQuery()) { // ★依頼追跡 SQLを実行し、結果の表を受け取ります。
+            while (rs.next()) { // ★依頼追跡 1行ずつ進みます。
+                list.add(new Request(rs.getInt("id"), rs.getString("body"), rs.getString("ai"), rs.getString("status"), rs.getString("note"))); // ★依頼追跡 その行からRequestを作って足します。
+            } // ★依頼追跡
+        } catch (SQLException e) { // ★依頼追跡
+            throw new IOException(e); // ★依頼追跡
+        } // ★依頼追跡
+        return list; // ★依頼追跡 読み出した一覧を返します。
+    } // ★依頼追跡
+
+    static String escapeHtml(String s) { // ★依頼追跡 利用者が入れた文字を、HTMLに入れても画面が崩れない形に直すメソッドです。
+        return s.replace("&", "&amp;") // ★依頼追跡 &は最初に直します（あとで作る&lt;などの&を二重に直さないためです）。
+                .replace("<", "&lt;") // ★依頼追跡 < を直します。
+                .replace(">", "&gt;") // ★依頼追跡 > を直します。
+                .replace("\"", "&quot;") // ★依頼追跡 " を直します。
+                .replace("'", "&#39;"); // ★依頼追跡 ' を直します（このアプリはHTMLの属性を'で囲んでいるので大事です）。
+    } // ★依頼追跡
+
+    static String formValue(String form, String key) { // ★依頼追跡 フォームから送られてきた中身（例：id=3&ai=claude）から、keyの値を取り出すメソッドです。
+        for (String pair : form.split("&")) { // ★依頼追跡 &で区切って、「名前=値」の組を1つずつ見ます。
+            String[] kv = pair.split("=", 2); // ★依頼追跡 最初の=で名前と値に分けます。
+            if (kv.length == 2 && kv[0].equals(key)) { // ★依頼追跡 名前が探しているkeyと同じなら、
+                try { // ★依頼追跡 記号の並びを元の文字に戻すのは、壊れた入力だと失敗するので試します。
+                    return URLDecoder.decode(kv[1], StandardCharsets.UTF_8); // ★依頼追跡 %E7…などを元の文字に戻して返します。
+                } catch (IllegalArgumentException e) { // ★依頼追跡 戻せなかったら、
+                    return ""; // ★依頼追跡 空として扱います。
+                } // ★依頼追跡
+            } // ★依頼追跡
+        } // ★依頼追跡
+        return ""; // ★依頼追跡 見つからなければ空を返します。
+    } // ★依頼追跡
+
+    static int parseId(String s) { // ★依頼追跡 文字の番号を数に変えるメソッドです。数でなければ0（どの依頼にも当たらない番号）を返します。
+        try { // ★依頼追跡
+            return Integer.parseInt(s); // ★依頼追跡 数に変えて返します。
+        } catch (NumberFormatException e) { // ★依頼追跡 数字でなかったら、
+            return 0; // ★依頼追跡 0を返します。
+        } // ★依頼追跡
+    } // ★依頼追跡
+
+    static String requestText(Request r) { // ★依頼追跡 「速達」で表示する依頼文を作るメソッドです。
+        return "【依頼 " + r.ticket() + "】\n" // ★依頼追跡 1行目：伝票番号入りの見出しです。
+                + r.body + "\n" // ★依頼追跡 2行目：依頼の中身です。
+                + "※分からないところは推測せず、質問してください。\n" // ★依頼追跡 3行目：決まり文句です。
+                + "※返事の最初に " + r.ticket() + " と書いてください。"; // ★依頼追跡 4行目：返事に番号を書いてもらう決まり文句です。
+    } // ★依頼追跡
+
+    static String aiLink(String ai) { // ★依頼追跡 そのAIを開くリンクのHTMLを返すメソッドです。
+        if (ai.equals("gemini")) { // ★依頼追跡 Geminiなら、
+            return "<a href='https://gemini.google.com/app' target='_blank' rel='noopener'>Geminiを開く</a>"; // ★依頼追跡 Geminiのリンクです。
+        } else if (ai.equals("chatgpt")) { // ★依頼追跡 ChatGPTなら、
+            return "<a href='https://chatgpt.com/' target='_blank' rel='noopener'>ChatGPTを開く</a>"; // ★依頼追跡 ChatGPTのリンクです。
+        } else if (ai.equals("claude")) { // ★依頼追跡 Claudeなら、
+            return "<a href='https://claude.ai/new' target='_blank' rel='noopener'>Claudeを開く</a>"; // ★依頼追跡 Claudeのリンクです。
+        } // ★依頼追跡
+        return "Museのアプリを開いてください"; // ★依頼追跡 Museにはリンクがないので、文だけを返します。
+    } // ★依頼追跡
+
+    static void sendText(HttpExchange exchange, String contentType, String text) throws IOException { // ★依頼追跡 200（成功）で本文を送る補助メソッドです。
+        byte[] bytes = text.getBytes(StandardCharsets.UTF_8); // ★依頼追跡 文字列をUTF-8のバイト列に変えます。
+        exchange.getResponseHeaders().set("Content-Type", contentType); // ★依頼追跡 中身の種類を伝えます。
+        exchange.sendResponseHeaders(200, bytes.length); // ★依頼追跡 200と本文の大きさを伝えます。
+        exchange.getResponseBody().write(bytes); // ★依頼追跡 本文を送ります。
+        exchange.getResponseBody().close(); // ★依頼追跡 送り終えたことを伝えます。
+    } // ★依頼追跡
+
+    static void redirect(HttpExchange exchange, String location) throws IOException { // ★依頼追跡 303で別のページへ移ってもらう補助メソッドです。
+        exchange.getResponseHeaders().set("Location", location); // ★依頼追跡 移り先を伝えます。
+        exchange.sendResponseHeaders(303, -1); // ★依頼追跡 303を返します。本文はなしです。
+        exchange.close(); // ★依頼追跡 この通信を終わらせます。
+    } // ★依頼追跡
+
+    static String deskHtml(String query) throws IOException { // ★依頼追跡 /deskの画面（HTML）を組み立てるメソッドです。queryはURLの?より後ろです。
+        List<Request> list = loadRequests(); // ★依頼追跡 依頼を新しい順に読み出します。
+        String html = "<!DOCTYPE html><html lang='ja'><head><meta charset='UTF-8'>"; // ★依頼追跡 HTMLの書き始めです。
+        html += "<meta name='viewport' content='width=device-width, initial-scale=1'><title>依頼の追跡</title>"; // ★依頼追跡 スマホ向けの設定と、タブの題名です。
+        html += "<style>body{font-family:sans-serif;max-width:960px;margin:24px auto;padding:0 12px}table{border-collapse:collapse;width:100%}th,td{border:1px solid #ccc;padding:6px;vertical-align:top;text-align:left}td form{margin:2px 0}.msg{color:#c00}textarea{width:100%}</style>"; // ★依頼追跡 最低限の見た目です（表の罫線と余白など）。
+        html += "</head><body><h1>依頼の追跡</h1><p><a href='/'>Todoへ戻る</a></p>"; // ★依頼追跡 見出しと、Todo画面へ戻るリンクです。
+        html += "<form method='post' action='/desk/add'><input name='body' size='50' placeholder='例：ジェミニ、明日10時に面接' autocomplete='off'> <button>出す</button></form>"; // ★依頼追跡 依頼の入力欄と「出す」ボタンです。
+        if ("msg=empty".equals(query)) { // ★依頼追跡 空の依頼を出そうとして戻ってきたときは、
+            html += "<p class='msg'>中身が空です</p>"; // ★依頼追跡 「中身が空です」と表示します。
+        } // ★依頼追跡
+        if (query != null && query.startsWith("show=")) { // ★依頼追跡 「速達」を押したあと（?show=番号）なら、
+            int showId = parseId(query.substring(5)); // ★依頼追跡 表示する依頼の番号を取り出します。
+            for (Request r : list) { // ★依頼追跡 一覧からその番号の依頼を探します。
+                if (r.id == showId) { // ★依頼追跡 見つかったら、
+                    html += "<section><h2>速達：" + r.ticket() + "（" + r.ai + "）</h2>"; // ★依頼追跡 見出しを出します。
+                    html += "<textarea rows='6' readonly onclick='this.select()'>" + escapeHtml(requestText(r)) + "</textarea>"; // ★依頼追跡 依頼文をtextareaに入れます。押すと全体が選ばれ、コピーしやすくなります。
+                    html += "<p>" + aiLink(r.ai) + "</p></section>"; // ★依頼追跡 依頼文の下に、そのAIを開くリンク（Museは案内文）を置きます。
+                } // ★依頼追跡
+            } // ★依頼追跡
+        } // ★依頼追跡
+        html += "<table><tr><th>伝票番号</th><th>宛先AI</th><th>中身</th><th>状態</th><th>操作</th></tr>"; // ★依頼追跡 一覧の表の見出し行です。
+        for (Request r : list) { // ★依頼追跡 依頼を1件ずつ、表の1行にします。
+            html += "<tr><td>" + r.ticket() + "</td><td>" + escapeHtml(r.ai) + "</td><td>" + escapeHtml(r.body) + "</td><td>" + escapeHtml(r.status) + "</td><td>"; // ★依頼追跡 伝票番号・宛先AI・中身・状態を出します。利用者が入れた文字はエスケープします。
+            html += "<form method='post' action='/desk/ai'><input type='hidden' name='id' value='" + r.id + "'><select name='ai'>"; // ★依頼追跡 宛先を変えるフォームと、選ぶ欄の始まりです。
+            for (String ai : AIS) { // ★依頼追跡 4つのAIを選択肢にします。
+                html += "<option value='" + ai + "'" + (ai.equals(r.ai) ? " selected" : "") + ">" + ai + "</option>"; // ★依頼追跡 いまの宛先を最初から選んでおきます。
+            } // ★依頼追跡
+            html += "</select> <button>宛先を変える</button></form>"; // ★依頼追跡 選ぶ欄とフォームを閉じます。
+            html += "<form method='post' action='/desk/express'><input type='hidden' name='id' value='" + r.id + "'><button>速達</button></form>"; // ★依頼追跡 「速達」ボタンです。
+            html += "<form method='post' action='/desk/receive'><input type='hidden' name='id' value='" + r.id + "'><input name='note' value='" + escapeHtml(r.note) + "' placeholder='返事のメモやURL'> <button>受け取った</button></form>"; // ★依頼追跡 noteの欄と「受け取った」ボタンです。いまのnoteを最初から入れておきます。
+            html += "</td></tr>"; // ★依頼追跡 1行を閉じます。
+        } // ★依頼追跡
+        html += "</table></body></html>"; // ★依頼追跡 表とHTML全体を閉じます。
+        return html; // ★依頼追跡 組み立てたHTMLを返します。
+    } // ★依頼追跡
+
+    static String requestsJson() throws IOException { // ★依頼追跡 /api/requestsで返すJSONを組み立てるメソッドです。
+        String json = "["; // ★依頼追跡 配列の始まりです。
+        List<Request> list = loadRequests(); // ★依頼追跡 依頼を新しい順に読み出します。
+        for (int i = 0; i < list.size(); i++) { // ★依頼追跡 1件ずつ見ていきます。
+            Request r = list.get(i); // ★依頼追跡 i番目の依頼です。
+            if (i > 0) { // ★依頼追跡 2件目からは、
+                json += ","; // ★依頼追跡 間にカンマを入れます。
+            } // ★依頼追跡
+            json += "{\"ticket\":\"" + r.ticket() + "\",\"ai\":\"" + escapeJson(r.ai) + "\",\"body\":\"" + escapeJson(r.body) + "\",\"status\":\"" + escapeJson(r.status) + "\",\"note\":\"" + escapeJson(r.note) + "\"}"; // ★依頼追跡 1件分を決められた形で足します。文字列は/api/todosと同じescapeJsonで直します。
+        } // ★依頼追跡
+        return json + "]"; // ★依頼追跡 配列を閉じて返します。
+    } // ★依頼追跡
+    // ===== 依頼の追跡（/desk）はここまで =====
+
     static int lastDeletedId = 0; // ★追加 最後に削除したTodoの番号を覚えておく場所です。「元に戻す」ボタンで、どれを戻すかに使います。0は「まだ何も削除していない」という意味です。
 
     public static void main(String[] args) throws Exception { // main（実行の入口）です。throws Exceptionは例外（実行中の問題）を呼び出し元に伝える指定です。
+        if (args.length > 0) { // ★依頼追跡 起動時に引数（例：java -cp ".:lib/*" App test.db）が付いていたら、
+            DB_FILE = Path.of(args[0]); // ★依頼追跡 そのファイルをDBとして使います。付いていなければtodos.dbのままです。
+        } // ★依頼追跡
         HttpServer server = HttpServer.create(new InetSocketAddress(8080), 0); // ポート（通信の窓口）8080で待ち受けるサーバーを用意します。
         openDb(); // ★変更 起動時にtodos.dbにつなぎます（無ければ作り、初回だけtodos.csvの内容を移します）。
         load(); // ★変更 データベースから全件を読み込みます。
@@ -319,6 +543,7 @@ public class App { // Appクラス（処理をまとめるまとまり）です�
                     } // ★追加 くり返しはここまでです。
                     html += "</ul></section>"; // ★追加 箇条書きと済フォルダのまとまりを閉じます。
                 } // ★追加
+                html += "<p><a href='/desk'>依頼の追跡（/desk）へ</a></p>"; // ★依頼追跡 /deskへのリンクを1行だけ足します。
                 html += "</main></body></html>"; // ★追加 紙（card）、body（中身）、HTML全体を順に閉じて、書き終わりにします。
                 message = html; // 組み立てたHTMLを、返す中身にします。この行は元のままです。
                 exchange.getResponseHeaders().set("Content-Type", "text/html; charset=UTF-8"); // 「/」のときだけ、HTMLとしてUTF-8で返すと伝えます（上で決めたtext/plainを上書きします）。この行は元のままです。
@@ -351,6 +576,49 @@ public class App { // Appクラス（処理をまとめるまとまり）です�
             exchange.getResponseBody().write(body); // ★追加 本文を送ります。
             exchange.getResponseBody().close(); // ★追加 送り終えたことを伝えます。
         }); // ★追加 /api/todosの処理はここまでです。
+        server.createContext("/desk", exchange -> { // ★依頼追跡 「/desk」と「/desk/〜」へのアクセスを受けたときの処理です。
+            String path = exchange.getRequestURI().getPath(); // ★依頼追跡 アクセスされたパスです。
+            String method = exchange.getRequestMethod(); // ★依頼追跡 GETかPOSTかです。
+            if (method.equals("POST")) { // ★依頼追跡 フォームのボタンが押されたときは、
+                String form = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8); // ★依頼追跡 送られてきた中身を全部読みます。
+                int id = parseId(formValue(form, "id")); // ★依頼追跡 どの依頼についての操作か（番号）を取り出します。出すときは0になります。
+                String location = "/desk"; // ★依頼追跡 処理のあとに戻る先です。ふだんは/deskです。
+                if (path.equals("/desk/add")) { // ★依頼追跡 「出す」なら、
+                    String[] routed = route(formValue(form, "body").strip()); // ★依頼追跡 前後の空白を取ってから、宛先と中身に振り分けます。
+                    String body = routed[1].strip(); // ★依頼追跡 宛名を取り除いた中身です。
+                    if (body.isEmpty()) { // ★依頼追跡 中身が空（宛名だけのときも含む）なら、
+                        location = "/desk?msg=empty"; // ★依頼追跡 受け付けず、「中身が空です」を出してもらいます。
+                    } else { // ★依頼追跡 中身があれば、
+                        insertRequest(body, routed[0]); // ★依頼追跡 DBに登録します。
+                    } // ★依頼追跡
+                } else if (path.equals("/desk/ai")) { // ★依頼追跡 「宛先を変える」なら、
+                    String ai = formValue(form, "ai"); // ★依頼追跡 選ばれたAIです。
+                    if (List.of(AIS).contains(ai)) { // ★依頼追跡 4つのどれかのときだけ、
+                        updateRequest(id, "ai", ai); // ★依頼追跡 宛先を書き換えます。
+                    } // ★依頼追跡
+                } else if (path.equals("/desk/express")) { // ★依頼追跡 「速達」なら、
+                    updateRequest(id, "status", STATUS_SENT); // ★依頼追跡 状態を「持参済み」にします。
+                    location = "/desk?show=" + id; // ★依頼追跡 戻った画面で、この依頼の依頼文を表示してもらいます。
+                } else if (path.equals("/desk/receive")) { // ★依頼追跡 「受け取った」なら、
+                    updateRequest(id, "note", formValue(form, "note")); // ★依頼追跡 noteを書き込みます。
+                    updateRequest(id, "status", STATUS_DONE); // ★依頼追跡 状態を「受け取り済み」にします。
+                } // ★依頼追跡
+                redirect(exchange, location); // ★依頼追跡 303で戻り先へ移ってもらいます（再読み込みで二重に出さないためです）。
+            } else if (path.equals("/desk") && method.equals("GET")) { // ★依頼追跡 /deskを開いたときは、
+                sendText(exchange, "text/html; charset=UTF-8", deskHtml(exchange.getRequestURI().getQuery())); // ★依頼追跡 一覧の画面を返します。
+            } else { // ★依頼追跡 それ以外は、
+                exchange.sendResponseHeaders(404, -1); // ★依頼追跡 404（見つかりません）を返します。
+                exchange.close(); // ★依頼追跡 この通信を終わらせます。
+            } // ★依頼追跡
+        }); // ★依頼追跡 /deskの処理はここまでです。
+        server.createContext("/api/requests", exchange -> { // ★依頼追跡 「/api/requests」へのアクセスを受けたときの処理です。
+            if (!exchange.getRequestMethod().equals("GET")) { // ★依頼追跡 GET以外は、/api/todosと同じく、
+                exchange.sendResponseHeaders(405, -1); // ★依頼追跡 405を返します。
+                exchange.close(); // ★依頼追跡 この通信を終わらせます。
+                return; // ★依頼追跡 ここで抜けます。
+            } // ★依頼追跡
+            sendText(exchange, "application/json", requestsJson()); // ★依頼追跡 JSONを、charsetを付けずにapplication/jsonで返します。
+        }); // ★依頼追跡 /api/requestsの処理はここまでです。
         server.start(); // サーバーを起動して、アクセスを待ち始めます。
         System.out.println("サーバー起動: http://localhost:8080 （止めるときは Ctrl+C）"); // ターミナル（コマンドを入力する画面）に起動メッセージを表示します。
     } // mainはここまでです。サーバーは待ち受けを続けます。
