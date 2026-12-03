@@ -1,0 +1,4 @@
+*.class
+todos.db
+todos.csv
+.DS_Store
