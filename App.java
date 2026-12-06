@@ -22,6 +22,14 @@ import java.net.http.HttpRequest; // ★秘書 HttpRequest（送る中身をま�
 import java.net.http.HttpResponse; // ★秘書 HttpResponse（返ってきた答え）を使えるようにします。
 import java.net.http.HttpTimeoutException; // ★秘書 HttpTimeoutException（待ちきれなかったときの問題）を使えるようにします。
 import java.time.Duration; // ★秘書 Duration（「5秒」「3分」のような時間の長さ）を使えるようにします。
+import java.time.LocalDateTime; // ★秘書 LocalDateTime（日付と時刻）を使えるようにします。受信箱を読んだ時刻を出すのに使います。
+import java.time.format.DateTimeFormatter; // ★秘書 DateTimeFormatter（日時を「12/06 21:40」のような文字にする道具）を使えるようにします。
+import java.util.Properties; // ★秘書 Properties（「名前=値」が並んだ設定ファイルを読む道具）を使えるようにします。
+import java.util.concurrent.Callable; // ★秘書 Callable（あとで別の係に頼む、値を返す仕事）を使えるようにします。
+import java.util.concurrent.ExecutorService; // ★秘書 ExecutorService（仕事を順番にこなす係）を使えるようにします。
+import java.util.concurrent.Executors; // ★秘書 Executors（係を作る道具）を使えるようにします。
+import java.util.concurrent.ScheduledExecutorService; // ★秘書 ScheduledExecutorService（決まった間隔で仕事をこなす係）を使えるようにします。
+import java.util.concurrent.TimeUnit; // ★秘書 TimeUnit（分・秒などの単位）を使えるようにします。
 class Todo { // ★変更 Todoクラス（Todo1件分の部品の設計図）です。publicは付けません。
     private final int id; // ★変更 何番のTodoか。finalは「一度決めたら変えない」という意味です。
     private final String title; // ★変更 やることの文字。これも一度決めたら変えません。
@@ -99,6 +107,10 @@ public class App { // Appクラス（処理をまとめるまとまり）です�
                 "CREATE TABLE IF NOT EXISTS requests (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT NOT NULL, ai TEXT NOT NULL, status TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)")) { // ★依頼追跡 requests表が無いときだけ作ります。AUTOINCREMENTで、消した番号を使い回しません。todos表には触りません。
             ps.executeUpdate(); // ★依頼追跡 上のSQLを実行します。
         } // ★依頼追跡
+        try (PreparedStatement ps = conn.prepareStatement(
+                "CREATE TABLE IF NOT EXISTS secretary_seen (mail_key TEXT PRIMARY KEY, subject TEXT NOT NULL, result TEXT NOT NULL, seen_at TEXT NOT NULL)")) { // ★秘書 秘書が読んだメールを覚えておく表です。同じメールを2回読まないためと、秘書の仕事を画面で見せるために使います。
+            ps.executeUpdate(); // ★秘書 上のSQLを実行します。
+        } // ★秘書
         if (firstTime && Files.exists(CSV_FILE)) { // ★追加 初めての起動で、しかもtodos.csvがあるときだけ、
             for (String line : Files.readAllLines(CSV_FILE, StandardCharsets.UTF_8)) { // ★追加 todos.csvをUTF-8で1行ずつ読みます（todos.csvは消しません）。
                 String[] parts = line.split(",", 3); // ★追加 最初の2つのカンマだけで「id」「done」「title」に区切ります。
@@ -478,7 +490,161 @@ public class App { // Appクラス（処理をまとめるまとまり）です�
         return SECRETARY_MARK + item[1] + "（期限 " + item[0] + extra + "）"; // ★秘書 例：【秘書】〇〇航空の遅延補償（12/3 XX123便）を申し込む（期限 2027-01-02・2,000円）
     } // ★秘書
 
-    static String secretaryHtml() { // ★秘書 /secretaryの画面（HTML）を組み立てるメソッドです。
+    static String addSecretaryTodo(String[] item) throws IOException { // ★秘書 秘書の印を付けたTodoを1件書き込み、その題名を返すメソッドです。貼ったときも、受信箱から拾ったときも、これを使います。
+        Todo newTodo = new Todo(nextId, secretaryTitle(item)); // ★秘書 秘書の印を付けた題名でTodoを1件作ります。
+        todos.add(newTodo); // ★秘書 一覧に足します。
+        insertTodo(newTodo); // ★秘書 データベースにも登録します（ふつうの「追加」と同じやり方です）。
+        nextId++; // ★秘書 次のTodoのために、番号を1増やします。
+        return newTodo.getTitle(); // ★秘書 書き込んだ題名を返します。
+    } // ★秘書
+
+    // ----- ここから 受信箱を自分で読みに行く秘書 -----
+    static final Path SECRETARY_CONFIG = Path.of("secretary.properties"); // ★秘書 秘書の設定ファイルです。メールアドレスなどを書きます。GitHubには上げません（.gitignoreに入れてあります）。
+    static final String KEYCHAIN_SERVICE = "todo-secretary"; // ★秘書 Macのキーチェーン（パスワードの金庫）に、アプリパスワードをしまうときの名前です。
+    static Properties secretaryConfig = new Properties(); // ★秘書 読み込んだ設定です。
+    static final ExecutorService web = Executors.newSingleThreadExecutor(); // ★秘書 画面の処理をする係です。1人だけなので、Todoの一覧やデータベースを書き換えるのは、いつもこの係だけになります（2人が同時に書き換えて壊れるのを防ぎます）。
+    static final ScheduledExecutorService mailJob = Executors.newSingleThreadScheduledExecutor(); // ★秘書 決まった間隔で受信箱を読む係です。時間のかかる仕事（メールの受け取りとOllama）はこちらでします。
+    static volatile String mailStatus = "まだ受信箱を読んでいません"; // ★秘書 受信箱を読む係が、いま何をしているかです。volatileは「別の係が書き換えても、すぐに見えるようにする」という指定です。
+
+    static void loadSecretaryConfig() throws IOException { // ★秘書 設定ファイルを読むメソッドです。なければ何もしません。
+        if (Files.exists(SECRETARY_CONFIG)) { // ★秘書 設定ファイルがあれば、
+            try (var reader = Files.newBufferedReader(SECRETARY_CONFIG, StandardCharsets.UTF_8)) { // ★秘書 UTF-8で開きます。
+                secretaryConfig.load(reader); // ★秘書 「名前=値」を全部読み込みます。
+            } // ★秘書
+        } // ★秘書
+    } // ★秘書
+
+    static String config(String key, String fallback) { // ★秘書 設定を1つ取り出すメソッドです。書いていなければfallback（決まりの値）を返します。
+        return secretaryConfig.getProperty(key, fallback).strip(); // ★秘書 前後の空白を取って返します。
+    } // ★秘書
+
+    static boolean mailConfigured() { // ★秘書 受信箱を読む設定（メールアドレス）があるかどうかを返すメソッドです。
+        return !config("gmail.address", "").isEmpty(); // ★秘書 アドレスが書いてあればtrueです。
+    } // ★秘書
+
+    static String imapPassword(String address) { // ★秘書 Macのキーチェーンから、アプリパスワードを取り出すメソッドです。パスワードはファイルにもログにも書きません。
+        try { // ★秘書 キーチェーンがないとき（Mac以外）もあるので試します。
+            Process p = new ProcessBuilder("security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", address, "-w").redirectErrorStream(false).start(); // ★秘書 Mac付属のsecurityコマンドで、金庫からパスワードを出してもらいます。
+            String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip(); // ★秘書 出てきたパスワードを受け取ります。
+            if (p.waitFor() == 0 && !out.isEmpty()) { // ★秘書 うまく出てきたら、
+                return out.replace(" ", ""); // ★秘書 空白を取って返します（Googleのアプリパスワードは4文字ずつ空白で区切って表示されるためです）。
+            } // ★秘書
+        } catch (IOException e) { // ★秘書 securityコマンドがなければ、
+            // ★秘書 下のテスト用の方法に進みます。
+        } catch (InterruptedException e) { // ★秘書 止められたら、
+            Thread.currentThread().interrupt(); // ★秘書 止められたことを覚えておきます。
+        } // ★秘書
+        return System.getenv("SECRETARY_IMAP_PASSWORD"); // ★秘書 テスト用：環境変数にあればそれを使います。ふだんは使いません（なければnullです）。
+    } // ★秘書
+
+    static <T> T onWeb(Callable<T> task) throws IOException { // ★秘書 受信箱を読む係から、画面の係に「この仕事をして」と頼み、終わるまで待つメソッドです。
+        try { // ★秘書
+            return web.submit(task).get(); // ★秘書 画面の係に頼んで、結果を受け取ります。
+        } catch (InterruptedException e) { // ★秘書 待っている途中で止められたら、
+            Thread.currentThread().interrupt(); // ★秘書 止められたことを覚えて、
+            throw new IOException(e); // ★秘書 問題として知らせます。
+        } catch (java.util.concurrent.ExecutionException e) { // ★秘書 頼んだ仕事の中で問題が起きたら、
+            throw new IOException(e.getCause()); // ★秘書 その問題を知らせます。
+        } // ★秘書
+    } // ★秘書
+
+    static boolean isSeen(String key) throws IOException { // ★秘書 そのメールを前に読んだかどうかを返すメソッドです（画面の係が実行します）。
+        try (PreparedStatement ps = conn.prepareStatement("SELECT 1 FROM secretary_seen WHERE mail_key = ?")) { // ★秘書 同じ印の行があるか探すSQLです。
+            ps.setString(1, key); // ★秘書 ?にメールの印を入れます。
+            try (ResultSet rs = ps.executeQuery()) { // ★秘書 実行します。
+                return rs.next(); // ★秘書 1行でもあればtrue（読んだことがある）です。
+            } // ★秘書
+        } catch (SQLException e) { // ★秘書
+            throw new IOException(e); // ★秘書
+        } // ★秘書
+    } // ★秘書
+
+    static void markSeen(String key, String subject, String result) throws IOException { // ★秘書 そのメールを読んだことと、その結果を記録するメソッドです（画面の係が実行します）。
+        try (PreparedStatement ps = conn.prepareStatement("INSERT OR REPLACE INTO secretary_seen (mail_key, subject, result, seen_at) VALUES (?, ?, ?, datetime('now','localtime'))")) { // ★秘書 記録するSQLです。
+            ps.setString(1, key); // ★秘書 メールの印です。
+            ps.setString(2, subject); // ★秘書 件名です。
+            ps.setString(3, result); // ★秘書 結果（書き込んだ／やることなし など）です。
+            ps.executeUpdate(); // ★秘書 実行します。
+        } catch (SQLException e) { // ★秘書
+            throw new IOException(e); // ★秘書
+        } // ★秘書
+    } // ★秘書
+
+    static List<String[]> loadSeen() throws IOException { // ★秘書 秘書が最近読んだメールを、新しい順に20通分返すメソッドです。
+        List<String[]> list = new ArrayList<>(); // ★秘書 {読んだ時刻, 件名, 結果} をためる入れ物です。
+        try (PreparedStatement ps = conn.prepareStatement("SELECT seen_at, subject, result FROM secretary_seen ORDER BY seen_at DESC LIMIT 20"); // ★秘書 新しい順に20行取り出すSQLです。
+             ResultSet rs = ps.executeQuery()) { // ★秘書 実行します。
+            while (rs.next()) { // ★秘書 1行ずつ、
+                list.add(new String[] {rs.getString("seen_at"), rs.getString("subject"), rs.getString("result")}); // ★秘書 入れ物に足します。
+            } // ★秘書
+        } catch (SQLException e) { // ★秘書
+            throw new IOException(e); // ★秘書
+        } // ★秘書
+        return list; // ★秘書 一覧を返します。
+    } // ★秘書
+
+    static String cut(String s, int max) { // ★秘書 長すぎる文字を、max文字までに切るメソッドです。Ollamaに渡す量を抑えて、速く答えてもらうためです。
+        return s.length() <= max ? s : s.substring(0, max) + "…（以下略）"; // ★秘書 短ければそのまま、長ければ切って返します。
+    } // ★秘書
+
+    static void checkMailbox() { // ★秘書 受信箱を読んで、期限のあるやることをTodoに書き込むメソッドです。受信箱を読む係が実行します。
+        try { // ★秘書 ここで問題が起きても、次の回が止まらないように、全部を試します。
+            String address = config("gmail.address", ""); // ★秘書 Gmailのアドレスです。
+            String password = imapPassword(address); // ★秘書 キーチェーンからアプリパスワードを出します。
+            if (password == null || password.isEmpty()) { // ★秘書 出てこなければ、
+                mailStatus = "キーチェーンにアプリパスワードがありません（名前：" + KEYCHAIN_SERVICE + "）"; // ★秘書 そう伝えて、
+                return; // ★秘書 やめます。
+            } // ★秘書
+            String host = config("imap.host", "imap.gmail.com"); // ★秘書 メールサーバーの名前です。ふだんはGmailです。
+            int port = Integer.parseInt(config("imap.port", "993")); // ★秘書 窓口の番号です。暗号化したIMAPは993です。
+            boolean ssl = !config("imap.ssl", "true").equals("false"); // ★秘書 暗号化するかどうかです。falseはテスト用のサーバーだけで使います。
+            int days = Integer.parseInt(config("lookback.days", "2")); // ★秘書 何日前のメールまで見るかです。
+            int max = Integer.parseInt(config("max.per.run", "10")); // ★秘書 1回に新しく読むメールの数の上限です。1通に十数秒かかるためです。
+            mailStatus = "受信箱を読んでいます…"; // ★秘書 いま読んでいることを、画面に出してもらいます。
+            int read = 0; // ★秘書 今回新しく読んだ数です。
+            int written = 0; // ★秘書 今回Todoに書き込んだ数です。
+            try (Mailbox box = new Mailbox(host, port, ssl)) { // ★秘書 メールサーバーにつなぎます。tryの( )に書いたので、最後に自動でログアウトします。
+                box.login(address, password); // ★秘書 ログインします。
+                box.selectInbox(); // ★秘書 受信箱を開きます。
+                for (long uid : box.searchRecent(host.equals("imap.gmail.com"), days)) { // ★秘書 最近のメールを古い順に1通ずつ見ます。
+                    String key = "INBOX:" + uid; // ★秘書 そのメールの印です（受信箱の中の番号）。
+                    if (read >= max) { // ★秘書 今回の上限に届いたら、
+                        break; // ★秘書 残りは次の回にします。
+                    } // ★秘書
+                    if (onWeb(() -> isSeen(key))) { // ★秘書 前に読んだメールなら、
+                        continue; // ★秘書 飛ばします（受け取りもしません）。
+                    } // ★秘書
+                    Mail mail = Mailbox.parse(box.fetch(uid)); // ★秘書 メールを受け取って、件名・本文などを取り出します。
+                    String answer = askOllama(secretaryPrompt(mail.received.toString(), // ★秘書 Macの中のOllamaに、受信日と、
+                            "件名：" + mail.subject + "\n差出人：" + mail.from + "\n\n" + cut(mail.text, 3000))); // ★秘書 件名・差出人・本文（3000文字まで）を渡して頼みます。
+                    String[] item = parseSecretaryLine(answer); // ★秘書 答えから「期限 | やること | 金額」を読み取ります。
+                    String result; // ★秘書 このメールの結果です。
+                    if (item != null) { // ★秘書 読み取れたら、
+                        result = "書き込んだ：" + onWeb(() -> addSecretaryTodo(item)); // ★秘書 画面の係にTodoを書き込んでもらいます。
+                        written++; // ★秘書 書き込んだ数を1増やします。
+                    } else if (answer.strip().startsWith("なし")) { // ★秘書 「なし」なら、
+                        result = "やることなし"; // ★秘書 何も書きません。
+                    } else { // ★秘書 読み取れなければ、
+                        result = "読み取れず：" + cut(answer.strip(), 80); // ★秘書 推測では書かず、答えの頭だけ記録します。
+                    } // ★秘書
+                    onWeb(() -> { // ★秘書 画面の係に、
+                        markSeen(key, mail.subject, result); // ★秘書 読んだことと結果を記録してもらいます。
+                        return null; // ★秘書 返す値はありません。
+                    }); // ★秘書
+                    read++; // ★秘書 読んだ数を1増やします。
+                } // ★秘書
+            } // ★秘書
+            String now = LocalDateTime.now().format(DateTimeFormatter.ofPattern("M/d HH:mm")); // ★秘書 今の時刻を「12/6 21:40」の形にします。
+            mailStatus = now + " に受信箱を読みました。新しいメール " + read + " 通のうち、" + written + " 件をTodoに書き込みました"; // ★秘書 結果を画面に出してもらいます。
+        } catch (ConnectException e) { // ★秘書 つながらなかったら（Ollamaかメールサーバー）、
+            mailStatus = "つながりませんでした（Ollamaのアプリが起動しているか、ネットにつながっているか確かめてください）"; // ★秘書 そう伝えます。読んだ記録はしないので、次の回にもう一度読みます。
+        } catch (Exception e) { // ★秘書 そのほかの問題が起きたら、
+            mailStatus = "受信箱を読めませんでした：" + e.getMessage(); // ★秘書 中身を添えて伝えます。
+        } // ★秘書
+    } // ★秘書
+    // ----- 受信箱を自分で読みに行く秘書はここまで -----
+
+    static String secretaryHtml() throws IOException { // ★秘書 /secretaryの画面（HTML）を組み立てるメソッドです。
         String html = "<!DOCTYPE html><html lang='ja'><head><meta charset='UTF-8'>"; // ★秘書 HTMLの書き始めです。
         html += "<meta name='viewport' content='width=device-width, initial-scale=1'><title>秘書に頼む</title>"; // ★秘書 スマホ向けの設定と、タブの題名です。
         html += "<style>body{font-family:sans-serif;max-width:760px;margin:24px auto;padding:0 12px;line-height:1.6}textarea{width:100%;box-sizing:border-box;font-size:15px}"; // ★秘書 見た目の設定です（1）。
@@ -491,6 +657,15 @@ public class App { // Appクラス（処理をまとめるまとまり）です�
         if (!secretaryRaw.isEmpty()) { // ★秘書 Ollamaの答えそのものがあれば、
             html += "<p>Ollamaの答え：</p><pre>" + escapeHtml(secretaryRaw) + "</pre>"; // ★秘書 確かめられるように、そのまま出します。
         } // ★秘書
+        html += "<h2>受信箱から自分で拾う</h2>"; // ★秘書 受信箱を自分で読みに行く部分の見出しです。
+        if (mailConfigured()) { // ★秘書 設定があれば、
+            html += "<p>" + config("check.minutes", "30") + "分ごとに、Gmailの受信箱（宣伝・SNSを除く、" + config("lookback.days", "2") + "日以内）を読みに行きます。</p>"; // ★秘書 いつ・どこを読むかを伝えます。
+            html += "<p class='msg'>" + escapeHtml(mailStatus) + "</p>"; // ★秘書 いまの様子を出します。
+            html += "<form method='post' action='/secretary/check'><button>今すぐ受信箱を読む</button></form>"; // ★秘書 待たずに読んでもらうボタンです。
+        } else { // ★秘書 設定がなければ、
+            html += "<p>secretary.properties がないので、受信箱は読みません（README の「受信箱から自分で拾う」を見てください）。</p>"; // ★秘書 設定の仕方の場所を伝えます。
+        } // ★秘書
+        html += "<h2>メールを貼って頼む</h2>"; // ★秘書 貼って頼む部分の見出しです。
         html += "<form method='post' action='/secretary/ask' onsubmit=\"this.querySelector('button').textContent='秘書が読んでいます…（30秒ほどかかります）'\">"; // ★秘書 フォームの始まりです。押したあと、ボタンの文字を変えて待っていることを伝えます。
         html += "<p><label>受信日 <input type='date' name='received' value='" + LocalDate.now() + "'></label></p>"; // ★秘書 受信日の欄です。最初は今日の日付にしておきます。
         html += "<p><textarea name='mail' rows='12' placeholder='ここにメールの件名と本文を貼ってください'></textarea></p>"; // ★秘書 メールを貼る欄です。
@@ -501,7 +676,12 @@ public class App { // Appクラス（処理をまとめるまとまり）です�
                 html += "<li>" + escapeHtml(todo.getTitle()) + (todo.isDone() ? "（完了）" : "") + "</li>"; // ★秘書 一覧に出します。完了したものには（完了）と付けます。
             } // ★秘書
         } // ★秘書
-        html += "</ul></body></html>"; // ★秘書 一覧とHTML全体を閉じます。
+        html += "</ul>"; // ★秘書 一覧を閉じます。
+        html += "<h2>秘書が最近読んだメール</h2><table style='border-collapse:collapse;width:100%'>"; // ★秘書 秘書の仕事の記録（日報）の見出しと表です。
+        for (String[] row : loadSeen()) { // ★秘書 読んだメールを新しい順に1行ずつ、
+            html += "<tr><td style='border-bottom:1px solid #ddd;padding:4px;white-space:nowrap'>" + escapeHtml(row[0]) + "</td><td style='border-bottom:1px solid #ddd;padding:4px'>" + escapeHtml(row[1]) + "</td><td style='border-bottom:1px solid #ddd;padding:4px'>" + escapeHtml(row[2]) + "</td></tr>"; // ★秘書 時刻・件名・結果を出します。
+        } // ★秘書
+        html += "</table></body></html>"; // ★秘書 表とHTML全体を閉じます。
         return html; // ★秘書 組み立てたHTMLを返します。
     } // ★秘書
     // ===== 秘書（/secretary）はここまで =====
@@ -772,11 +952,7 @@ public class App { // Appクラス（処理をまとめるまとまり）です�
                         secretaryRaw = answer.strip(); // ★秘書 答えそのものを覚えておきます。
                         String[] item = parseSecretaryLine(answer); // ★秘書 答えから「期限 | やること | 金額」を読み取ります。
                         if (item != null) { // ★秘書 読み取れたら、
-                            Todo newTodo = new Todo(nextId, secretaryTitle(item)); // ★秘書 秘書の印を付けた題名でTodoを1件作ります。
-                            todos.add(newTodo); // ★秘書 一覧に足します。
-                            insertTodo(newTodo); // ★秘書 データベースにも登録します（ふつうの「追加」と同じやり方です）。
-                            nextId++; // ★秘書 次のTodoのために、番号を1増やします。
-                            secretaryMessage = "Todoに書き込みました：" + newTodo.getTitle(); // ★秘書 何を書いたかを伝えます。
+                            secretaryMessage = "Todoに書き込みました：" + addSecretaryTodo(item); // ★秘書 秘書の印を付けてTodoに書き込み、何を書いたかを伝えます。
                         } else if (secretaryRaw.startsWith("なし")) { // ★秘書 「なし」と答えたら、
                             secretaryMessage = "期限のあるやることは見つかりませんでした"; // ★秘書 そう伝えます。Todoには何も書きません。
                         } else { // ★秘書 どちらでもなければ、
@@ -794,6 +970,12 @@ public class App { // Appクラス（処理をまとめるまとまり）です�
                     } // ★秘書
                 } // ★秘書
                 redirect(exchange, "/secretary"); // ★秘書 303で/secretaryに戻ってもらいます（再読み込みで二重に頼まないためです）。
+            } else if (path.equals("/secretary/check") && method.equals("POST")) { // ★秘書 「今すぐ受信箱を読む」が押されたら、
+                if (mailConfigured()) { // ★秘書 設定があれば、
+                    mailStatus = "受信箱を読んでいます…"; // ★秘書 読み始めたことを画面に出し、
+                    mailJob.submit(App::checkMailbox); // ★秘書 受信箱を読む係に頼みます。終わるのを待たずに画面へ戻ります。
+                } // ★秘書
+                redirect(exchange, "/secretary"); // ★秘書 /secretaryに戻ってもらいます。
             } else if (path.equals("/secretary") && method.equals("GET")) { // ★秘書 /secretaryを開いたときは、
                 sendText(exchange, "text/html; charset=UTF-8", secretaryHtml()); // ★秘書 画面を返します。
             } else { // ★秘書 それ以外は、
@@ -801,6 +983,15 @@ public class App { // Appクラス（処理をまとめるまとまり）です�
                 exchange.close(); // ★秘書 この通信を終わらせます。
             } // ★秘書
         }); // ★秘書 /secretaryの処理はここまでです。
+        server.setExecutor(web); // ★秘書 画面の処理を、画面の係（1人）にまかせます。
+        loadSecretaryConfig(); // ★秘書 秘書の設定ファイルを読みます。
+        if (mailConfigured()) { // ★秘書 設定があれば、
+            int minutes = Integer.parseInt(config("check.minutes", "30")); // ★秘書 何分ごとに読むかです。
+            mailJob.scheduleWithFixedDelay(App::checkMailbox, 1, minutes, TimeUnit.MINUTES); // ★秘書 起動の1分後から、minutes分ごとに受信箱を読みます。前の回が終わってから数えるので、重なりません。
+            System.out.println("秘書：" + minutes + "分ごとに受信箱を読みます"); // ★秘書 ターミナルに知らせます。
+        } else { // ★秘書 設定がなければ、
+            System.out.println("秘書：secretary.properties がないので、受信箱は読みません"); // ★秘書 そう知らせます。
+        } // ★秘書
         server.start(); // サーバーを起動して、アクセスを待ち始めます。
         System.out.println("サーバー起動: http://localhost:8080 （止めるときは Ctrl+C）"); // ターミナル（コマンドを入力する画面）に起動メッセージを表示します。
     } // mainはここまでです。サーバーは待ち受けを続けます。
