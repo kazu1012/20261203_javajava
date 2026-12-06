@@ -15,6 +15,13 @@ import java.sql.PreparedStatement; // ★追加 PreparedStatement（?の場所�
 import java.sql.ResultSet; // ★追加 ResultSet（SELECTで取り出した結果の表）を使えるようにします。
 import java.sql.SQLException; // ★追加 SQLException（データベース操作で起きる問題）を使えるようにします。
 import java.time.temporal.ChronoUnit; // ★追加 ChronoUnit（日・月・年などの「単位」をまとめたもの）を使えるようにします。2つの日付の間が何日あるかを数えるのに使います。
+import java.net.URI; // ★秘書 URI（通信の宛先を表すもの）を使えるようにします。Ollamaの窓口の住所に使います。
+import java.net.ConnectException; // ★秘書 ConnectException（相手につながらなかったときの問題）を使えるようにします。Ollamaが起動していないときに起きます。
+import java.net.http.HttpClient; // ★秘書 HttpClient（Javaから別のサーバーに話しかける道具）を使えるようにします。Javaに付属しています。
+import java.net.http.HttpRequest; // ★秘書 HttpRequest（送る中身をまとめたもの）を使えるようにします。
+import java.net.http.HttpResponse; // ★秘書 HttpResponse（返ってきた答え）を使えるようにします。
+import java.net.http.HttpTimeoutException; // ★秘書 HttpTimeoutException（待ちきれなかったときの問題）を使えるようにします。
+import java.time.Duration; // ★秘書 Duration（「5秒」「3分」のような時間の長さ）を使えるようにします。
 class Todo { // ★変更 Todoクラス（Todo1件分の部品の設計図）です。publicは付けません。
     private final int id; // ★変更 何番のTodoか。finalは「一度決めたら変えない」という意味です。
     private final String title; // ★変更 やることの文字。これも一度決めたら変えません。
@@ -373,6 +380,132 @@ public class App { // Appクラス（処理をまとめるまとまり）です�
     } // ★依頼追跡
     // ===== 依頼の追跡（/desk）はここまで =====
 
+    // ===== ここから 秘書（/secretary） =====
+    static final String OLLAMA_URL = "http://localhost:11434/api/generate"; // ★秘書 Macの中で動いているOllamaの窓口です。localhost（このMac自身）なので、メールの中身はMacの外に出ません。
+    static final String OLLAMA_MODEL = "gemma4:12b"; // ★秘書 使うモデルの名前です。名前にcloudの付かない、Macの中で動くモデルにします。
+    static final String SECRETARY_MARK = "【秘書】"; // ★秘書 秘書が書き込んだTodoの頭に付ける印です。だれが書いたかを一覧で見分けるためです。
+    static String secretaryMessage = ""; // ★秘書 最後に秘書がしたことを、画面に出すために覚えておく場所です。
+    static String secretaryRaw = ""; // ★秘書 Ollamaが返した答えそのものを覚えておく場所です（うまく読めなかったときに、自分の目で確かめるためです）。
+
+    static String secretaryPrompt(String received, String mail) { // ★秘書 Ollamaに渡す「頼み方の文」を作るメソッドです。
+        return "次のメールから、期限のあるやることを1行だけ出してください。\n" // ★秘書 何をしてほしいかを最初に書きます。
+                + "形式は「期限(YYYY-MM-DD) | やること | 金額」です。金額がなければ「-」と書いてください。\n" // ★秘書 答えの形を決めます。Javaで読み取りやすくするためです。
+                + "やることには、だれに・何をするかが分かるように書いてください（例：ANA遅延補償（12/3 NH569）を申し込む）。\n" // ★秘書 前の実験では「補償の申し込み」と短すぎたので、書き方を指定します。
+                + "期限が「〇日以内」のように書かれていたら、受信日から計算してください。\n" // ★秘書 日付が書かれていないメールのためです。
+                + "やることがなければ「なし」とだけ答えてください。説明は書かないでください。\n\n" // ★秘書 余計な文を書かせないためです。
+                + "【受信日】" + received + "\n" // ★秘書 受信日を渡します。
+                + "【メール】\n" + mail; // ★秘書 メールの中身を渡します。
+    } // ★秘書
+
+    static HttpResponse<String> postOllama(String json) throws IOException, InterruptedException { // ★秘書 OllamaにJSONを送って、答えを受け取るメソッドです。
+        HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build(); // ★秘書 話しかける道具を作ります。つながるまで5秒だけ待ちます。
+        HttpRequest request = HttpRequest.newBuilder(URI.create(OLLAMA_URL)) // ★秘書 送り先をOllamaの窓口にします。
+                .timeout(Duration.ofMinutes(3)) // ★秘書 答えが返るまで最大3分待ちます（初めの1回はモデルの読み込みで時間がかかるためです）。
+                .header("Content-Type", "application/json") // ★秘書 中身がJSONだと伝えます。
+                .POST(HttpRequest.BodyPublishers.ofString(json, StandardCharsets.UTF_8)) // ★秘書 POSTで、JSONをUTF-8で送ります。
+                .build(); // ★秘書 組み立てます。
+        return client.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8)); // ★秘書 送って、答えを文字列で受け取って返します。
+    } // ★秘書
+
+    static String askOllama(String prompt) throws IOException, InterruptedException { // ★秘書 Ollamaに頼んで、答えの文だけを受け取るメソッドです。
+        String base = "{\"model\":\"" + OLLAMA_MODEL + "\",\"prompt\":\"" + escapeJson(prompt) + "\",\"stream\":false"; // ★秘書 送るJSONの共通部分です。streamをfalseにすると、答えが1回でまとめて返ります。
+        HttpResponse<String> response = postOllama(base + ",\"think\":false}"); // ★秘書 まず「考える」を省く指定（think:false）を付けて送ります。答えが速くなります。
+        if (response.statusCode() == 400 && response.body().contains("think")) { // ★秘書 モデルがthinkの指定に対応していないと断られたら、
+            response = postOllama(base + "}"); // ★秘書 その指定を外して送り直します。
+        } // ★秘書
+        if (response.statusCode() != 200) { // ★秘書 200（成功）以外なら、
+            throw new IOException("Ollamaがエラーを返しました（" + response.statusCode() + "）：" + response.body()); // ★秘書 番号と中身を添えて知らせます。
+        } // ★秘書
+        return jsonString(response.body(), "response"); // ★秘書 返ってきたJSONから、答えの文（responseの値）だけを取り出して返します。
+    } // ★秘書
+
+    static String jsonString(String json, String key) { // ★秘書 JSONの中から "key":"値" の値を取り出し、\nなどを元の文字に戻して返すメソッドです。見つからなければ空を返します。
+        int start = json.indexOf("\"" + key + "\""); // ★秘書 "response" のような名前の位置を探します。
+        if (start < 0) { // ★秘書 見つからなければ、
+            return ""; // ★秘書 空を返します。
+        } // ★秘書
+        int i = json.indexOf('"', json.indexOf(':', start) + 1); // ★秘書 名前のあとの「:」の次にある「"」（値の始まり）の位置です。
+        StringBuilder sb = new StringBuilder(); // ★秘書 取り出した文字をためていく入れ物です。
+        for (i = i + 1; i < json.length(); i++) { // ★秘書 値の始まりの次から、1文字ずつ見ていきます。
+            char c = json.charAt(i); // ★秘書 今見ている1文字です。
+            if (c == '"') { // ★秘書 「"」が来たら、
+                break; // ★秘書 値はここで終わりです。
+            } else if (c == '\\' && i + 1 < json.length()) { // ★秘書 バックスラッシュ（\）が来たら、次の文字と合わせて1文字を表しているので、
+                char n = json.charAt(++i); // ★秘書 次の文字を読みます。
+                if (n == 'n') { // ★秘書 \n なら、
+                    sb.append('\n'); // ★秘書 改行に戻します。
+                } else if (n == 't') { // ★秘書 \t なら、
+                    sb.append('\t'); // ★秘書 タブに戻します。
+                } else if (n == 'r') { // ★秘書 \r なら、
+                    sb.append('\r'); // ★秘書 復帰（CR）に戻します。
+                } else if (n == 'u' && i + 4 < json.length()) { // ★秘書 u のあとに16進4桁が続くなら（日本語がこの形で来ることがあります）、
+                    sb.append((char) Integer.parseInt(json.substring(i + 1, i + 5), 16)); // ★秘書 その4桁を数に変えて、1文字に戻します。
+                    i += 4; // ★秘書 読んだ4桁の分だけ進めます。
+                } else { // ★秘書 \" や \\ や \/ なら、
+                    sb.append(n); // ★秘書 \を外した文字をそのまま足します。
+                } // ★秘書
+            } else { // ★秘書 ふつうの文字なら、
+                sb.append(c); // ★秘書 そのまま足します。
+            } // ★秘書
+        } // ★秘書
+        return sb.toString(); // ★秘書 取り出した値を返します。
+    } // ★秘書
+
+    static String[] parseSecretaryLine(String answer) { // ★秘書 答えから「期限 | やること | 金額」の行を探して、{期限, やること, 金額} に分けて返すメソッドです。見つからなければnullを返します。
+        for (String line : answer.split("\n")) { // ★秘書 答えを1行ずつ見ます。
+            String[] parts = line.strip().split("\\|"); // ★秘書 |で区切ります。|は特別な記号なので、\\を付けてふつうの文字として扱います。
+            if (parts.length < 2) { // ★秘書 2つ以上に分かれなければ、
+                continue; // ★秘書 この行は飛ばして、次の行へ進みます。
+            } // ★秘書
+            String due = parts[0].strip(); // ★秘書 1つ目が期限です。
+            try { // ★秘書 「2027-01-02」のような正しい日付かどうかを試します。
+                LocalDate.parse(due); // ★秘書 日付として読めなければ、ここで問題が起きます。
+            } catch (java.time.format.DateTimeParseException e) { // ★秘書 日付として読めなかったら、
+                continue; // ★秘書 この行は飛ばします。
+            } // ★秘書
+            String task = parts[1].strip(); // ★秘書 2つ目がやることです。
+            String amount = parts.length >= 3 ? parts[2].strip() : "-"; // ★秘書 3つ目があれば金額、なければ「-」にします。
+            if (task.isEmpty()) { // ★秘書 やることが空なら、
+                continue; // ★秘書 この行は飛ばします。
+            } // ★秘書
+            return new String[] {due, task, amount}; // ★秘書 期限・やること・金額を返します。
+        } // ★秘書
+        return null; // ★秘書 合う行がなければnullを返します。
+    } // ★秘書
+
+    static String secretaryTitle(String[] item) { // ★秘書 {期限, やること, 金額} から、Todoの題名を作るメソッドです。
+        String extra = item[2].isEmpty() || item[2].equals("-") ? "" : "・" + item[2]; // ★秘書 金額があるときだけ「・2,000円」を足します。
+        return SECRETARY_MARK + item[1] + "（期限 " + item[0] + extra + "）"; // ★秘書 例：【秘書】ANA遅延補償（12/3 NH569）を申し込む（期限 2027-01-02・2,000円）
+    } // ★秘書
+
+    static String secretaryHtml() { // ★秘書 /secretaryの画面（HTML）を組み立てるメソッドです。
+        String html = "<!DOCTYPE html><html lang='ja'><head><meta charset='UTF-8'>"; // ★秘書 HTMLの書き始めです。
+        html += "<meta name='viewport' content='width=device-width, initial-scale=1'><title>秘書に頼む</title>"; // ★秘書 スマホ向けの設定と、タブの題名です。
+        html += "<style>body{font-family:sans-serif;max-width:760px;margin:24px auto;padding:0 12px;line-height:1.6}textarea{width:100%;box-sizing:border-box;font-size:15px}"; // ★秘書 見た目の設定です（1）。
+        html += "button{font-size:16px;padding:8px 16px}.msg{background:#fff4e8;border:1px solid #e07a1f;padding:8px 12px;border-radius:8px}pre{white-space:pre-wrap;background:#f3f4f7;padding:8px;border-radius:8px}</style>"; // ★秘書 見た目の設定です（2）。
+        html += "</head><body><h1>秘書に頼む</h1><p><a href='/'>Todoへ戻る</a></p>"; // ★秘書 見出しと、Todo画面へ戻るリンクです。
+        html += "<p>メールの中身を貼って「秘書に頼む」を押すと、Macの中のAI（" + OLLAMA_MODEL + "）が期限のあるやることを探して、Todoに書き込みます。メールはMacの外に出ません。</p>"; // ★秘書 使い方の説明です。
+        if (!secretaryMessage.isEmpty()) { // ★秘書 前に頼んだ結果があれば、
+            html += "<p class='msg'>" + escapeHtml(secretaryMessage) + "</p>"; // ★秘書 結果を目立つ枠で出します。
+        } // ★秘書
+        if (!secretaryRaw.isEmpty()) { // ★秘書 Ollamaの答えそのものがあれば、
+            html += "<p>Ollamaの答え：</p><pre>" + escapeHtml(secretaryRaw) + "</pre>"; // ★秘書 確かめられるように、そのまま出します。
+        } // ★秘書
+        html += "<form method='post' action='/secretary/ask' onsubmit=\"this.querySelector('button').textContent='秘書が読んでいます…（30秒ほどかかります）'\">"; // ★秘書 フォームの始まりです。押したあと、ボタンの文字を変えて待っていることを伝えます。
+        html += "<p><label>受信日 <input type='date' name='received' value='" + LocalDate.now() + "'></label></p>"; // ★秘書 受信日の欄です。最初は今日の日付にしておきます。
+        html += "<p><textarea name='mail' rows='12' placeholder='ここにメールの件名と本文を貼ってください'></textarea></p>"; // ★秘書 メールを貼る欄です。
+        html += "<p><button>秘書に頼む</button></p></form>"; // ★秘書 ボタンとフォームの終わりです。
+        html += "<h2>秘書が書き込んだTodo</h2><ul>"; // ★秘書 秘書が書いたものの一覧の見出しです。
+        for (Todo todo : todos) { // ★秘書 Todoを1件ずつ見て、
+            if (todo.getTitle().startsWith(SECRETARY_MARK)) { // ★秘書 秘書の印が付いているものだけ、
+                html += "<li>" + escapeHtml(todo.getTitle()) + (todo.isDone() ? "（完了）" : "") + "</li>"; // ★秘書 一覧に出します。完了したものには（完了）と付けます。
+            } // ★秘書
+        } // ★秘書
+        html += "</ul></body></html>"; // ★秘書 一覧とHTML全体を閉じます。
+        return html; // ★秘書 組み立てたHTMLを返します。
+    } // ★秘書
+    // ===== 秘書（/secretary）はここまで =====
+
     static int lastDeletedId = 0; // ★追加 最後に削除したTodoの番号を覚えておく場所です。「元に戻す」ボタンで、どれを戻すかに使います。0は「まだ何も削除していない」という意味です。
 
     public static void main(String[] args) throws Exception { // main（実行の入口）です。throws Exceptionは例外（実行中の問題）を呼び出し元に伝える指定です。
@@ -544,6 +677,7 @@ public class App { // Appクラス（処理をまとめるまとまり）です�
                     html += "</ul></section>"; // ★追加 箇条書きと済フォルダのまとまりを閉じます。
                 } // ★追加
                 html += "<p><a href='/desk'>依頼の追跡（/desk）へ</a></p>"; // ★依頼追跡 /deskへのリンクを1行だけ足します。
+                html += "<p><a href='/secretary'>秘書に頼む（/secretary）へ</a></p>"; // ★秘書 /secretaryへのリンクを1行だけ足します。
                 html += "</main></body></html>"; // ★追加 紙（card）、body（中身）、HTML全体を順に閉じて、書き終わりにします。
                 message = html; // 組み立てたHTMLを、返す中身にします。この行は元のままです。
                 exchange.getResponseHeaders().set("Content-Type", "text/html; charset=UTF-8"); // 「/」のときだけ、HTMLとしてUTF-8で返すと伝えます（上で決めたtext/plainを上書きします）。この行は元のままです。
@@ -619,6 +753,54 @@ public class App { // Appクラス（処理をまとめるまとまり）です�
             } // ★依頼追跡
             sendText(exchange, "application/json", requestsJson()); // ★依頼追跡 JSONを、charsetを付けずにapplication/jsonで返します。
         }); // ★依頼追跡 /api/requestsの処理はここまでです。
+        server.createContext("/secretary", exchange -> { // ★秘書 「/secretary」と「/secretary/〜」へのアクセスを受けたときの処理です。
+            String path = exchange.getRequestURI().getPath(); // ★秘書 アクセスされたパスです。
+            String method = exchange.getRequestMethod(); // ★秘書 GETかPOSTかです。
+            if (path.equals("/secretary/ask") && method.equals("POST")) { // ★秘書 「秘書に頼む」が押されたら、
+                String form = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8); // ★秘書 送られてきた中身を全部読みます。
+                String mail = formValue(form, "mail").strip(); // ★秘書 貼られたメールです。前後の空白は取ります。
+                String received = formValue(form, "received").strip(); // ★秘書 受信日です。
+                if (received.isEmpty()) { // ★秘書 受信日が空なら、
+                    received = LocalDate.now().toString(); // ★秘書 今日の日付にします。
+                } // ★秘書
+                secretaryRaw = ""; // ★秘書 前の答えを消しておきます。
+                if (mail.isEmpty()) { // ★秘書 メールが空なら、
+                    secretaryMessage = "メールの中身が空です"; // ★秘書 Ollamaには頼まず、そう伝えます。
+                } else { // ★秘書 メールがあれば、
+                    try { // ★秘書 Ollamaとのやりとりは失敗することがあるので試します。
+                        String answer = askOllama(secretaryPrompt(received, mail)); // ★秘書 Ollamaに頼んで、答えを受け取ります。
+                        secretaryRaw = answer.strip(); // ★秘書 答えそのものを覚えておきます。
+                        String[] item = parseSecretaryLine(answer); // ★秘書 答えから「期限 | やること | 金額」を読み取ります。
+                        if (item != null) { // ★秘書 読み取れたら、
+                            Todo newTodo = new Todo(nextId, secretaryTitle(item)); // ★秘書 秘書の印を付けた題名でTodoを1件作ります。
+                            todos.add(newTodo); // ★秘書 一覧に足します。
+                            insertTodo(newTodo); // ★秘書 データベースにも登録します（ふつうの「追加」と同じやり方です）。
+                            nextId++; // ★秘書 次のTodoのために、番号を1増やします。
+                            secretaryMessage = "Todoに書き込みました：" + newTodo.getTitle(); // ★秘書 何を書いたかを伝えます。
+                        } else if (secretaryRaw.startsWith("なし")) { // ★秘書 「なし」と答えたら、
+                            secretaryMessage = "期限のあるやることは見つかりませんでした"; // ★秘書 そう伝えます。Todoには何も書きません。
+                        } else { // ★秘書 どちらでもなければ、
+                            secretaryMessage = "答えを読み取れませんでした。下の「Ollamaの答え」を見てください"; // ★秘書 推測で書き込まず、答えを見てもらいます。
+                        } // ★秘書
+                    } catch (ConnectException e) { // ★秘書 Ollamaにつながらなかったら、
+                        secretaryMessage = "Ollamaにつながりません。Ollamaのアプリが起動しているか確かめてください"; // ★秘書 いちばん多い原因を伝えます。
+                    } catch (HttpTimeoutException e) { // ★秘書 3分待っても答えが来なかったら、
+                        secretaryMessage = "3分待っても答えが返りませんでした。もう一度押してみてください"; // ★秘書 そう伝えます。
+                    } catch (IOException e) { // ★秘書 そのほかの問題が起きたら、
+                        secretaryMessage = "Ollamaとのやりとりで問題が起きました：" + e.getMessage(); // ★秘書 中身を添えて伝えます。
+                    } catch (InterruptedException e) { // ★秘書 待っている途中で止められたら、
+                        Thread.currentThread().interrupt(); // ★秘書 止められたことを覚えておきます（Javaの決まった書き方です）。
+                        secretaryMessage = "途中で止まりました"; // ★秘書 そう伝えます。
+                    } // ★秘書
+                } // ★秘書
+                redirect(exchange, "/secretary"); // ★秘書 303で/secretaryに戻ってもらいます（再読み込みで二重に頼まないためです）。
+            } else if (path.equals("/secretary") && method.equals("GET")) { // ★秘書 /secretaryを開いたときは、
+                sendText(exchange, "text/html; charset=UTF-8", secretaryHtml()); // ★秘書 画面を返します。
+            } else { // ★秘書 それ以外は、
+                exchange.sendResponseHeaders(404, -1); // ★秘書 404（見つかりません）を返します。
+                exchange.close(); // ★秘書 この通信を終わらせます。
+            } // ★秘書
+        }); // ★秘書 /secretaryの処理はここまでです。
         server.start(); // サーバーを起動して、アクセスを待ち始めます。
         System.out.println("サーバー起動: http://localhost:8080 （止めるときは Ctrl+C）"); // ターミナル（コマンドを入力する画面）に起動メッセージを表示します。
     } // mainはここまでです。サーバーは待ち受けを続けます。
