@@ -24,6 +24,7 @@ import java.net.http.HttpTimeoutException; // ★秘書 HttpTimeoutException（�
 import java.time.Duration; // ★秘書 Duration（「5秒」「3分」のような時間の長さ）を使えるようにします。
 import java.time.LocalDateTime; // ★秘書 LocalDateTime（日付と時刻）を使えるようにします。受信箱を読んだ時刻を出すのに使います。
 import java.time.format.DateTimeFormatter; // ★秘書 DateTimeFormatter（日時を「12/06 21:40」のような文字にする道具）を使えるようにします。
+import java.util.Locale; // ★画面 Locale（日本語の曜日「（土）」を出すための言語の指定）を使えるようにします。
 import java.util.Properties; // ★秘書 Properties（「名前=値」が並んだ設定ファイルを読む道具）を使えるようにします。
 import java.util.concurrent.Callable; // ★秘書 Callable（あとで別の係に頼む、値を返す仕事）を使えるようにします。
 import java.util.concurrent.ExecutorService; // ★秘書 ExecutorService（仕事を順番にこなす係）を使えるようにします。
@@ -34,7 +35,11 @@ class Todo { // ★変更 Todoクラス（Todo1件分の部品の設計図）で
     private final int id; // ★変更 何番のTodoか。finalは「一度決めたら変えない」という意味です。
     private final String title; // ★変更 やることの文字。これも一度決めたら変えません。
     private boolean done; // ★変更 終わったかどうか（true＝終わった、false＝まだ）。あとで書き換えるのでfinalは付けません。
-    private LocalDate deletedOn; // ★追加 済フォルダに入れた日を覚えておく場所です。LocalDateは日付を扱う道具です。一覧にいるあいだは何も入っていない（null＝空っぽ）ままです。
+    private String source = ""; // ★済フォルダ どこから来たか。メールから書き込んだものは "mail"、自分で入力したものは空です。
+    private String due = ""; // ★済フォルダ 期限（例：2027-01-02）。なければ空です。
+    private String amount = ""; // ★済フォルダ 金額（例：2,000円）。なければ空です。
+    private String doneAt = ""; // ★済フォルダ 完了にした日時（例：2026-12-06T21:40:12）。まだなら空です。済フォルダの30日は、この日から数えます。
+    private String trashedAt = ""; // ★済フォルダ 「削除」を押した日時。押していなければ空です。
 
     Todo(int id, String title) { // ★変更 コンストラクタ（newのときに値を受け取る部分）です。
         this.id = id; // ★変更 受け取った番号を、この部品のidに入れます。thisは「この部品自身」という意味です。
@@ -58,13 +63,18 @@ class Todo { // ★変更 Todoクラス（Todo1件分の部品の設計図）で
         this.done = done; // ★変更 受け取った値で、この部品のdoneを書き換えます。
     } // ★変更
 
-    LocalDate getDeletedOn() { // ★追加 済フォルダに入れた日（deletedOn）を読み出すメソッド（部品に頼める動き）です。
-        return deletedOn; // ★追加 deletedOnを返します。
-    } // ★追加
-
-    void setDeletedOn(LocalDate deletedOn) { // ★追加 済フォルダに入れた日を書き換えるメソッドです。
-        this.deletedOn = deletedOn; // ★追加 受け取った日付で、この部品のdeletedOnを書き換えます。
-    } // ★追加
+    String getSource() { return source; } // ★済フォルダ sourceを読み出します。
+    void setSource(String source) { this.source = source; } // ★済フォルダ sourceを書き換えます。
+    String getDue() { return due; } // ★済フォルダ 期限を読み出します。
+    void setDue(String due) { this.due = due; } // ★済フォルダ 期限を書き換えます。
+    String getAmount() { return amount; } // ★済フォルダ 金額を読み出します。
+    void setAmount(String amount) { this.amount = amount; } // ★済フォルダ 金額を書き換えます。
+    String getDoneAt() { return doneAt; } // ★済フォルダ 完了にした日時を読み出します。
+    void setDoneAt(String doneAt) { this.doneAt = doneAt; } // ★済フォルダ 完了にした日時を書き換えます。
+    String getTrashedAt() { return trashedAt; } // ★済フォルダ 「削除」を押した日時を読み出します。
+    void setTrashedAt(String trashedAt) { this.trashedAt = trashedAt; } // ★済フォルダ 「削除」を押した日時を書き換えます。
+    boolean isTrashed() { return !trashedAt.isEmpty(); } // ★済フォルダ 「削除」を押したものならtrueです。
+    boolean fromMail() { return source.equals("mail"); } // ★済フォルダ メールから書き込んだものならtrueです。
 } // ★変更 Todoクラスはここまでです。
 
 class Request { // ★依頼追跡 依頼1件分の部品の設計図です。DBのrequests表の1行を入れておきます。
@@ -90,7 +100,6 @@ class Request { // ★依頼追跡 依頼1件分の部品の設計図です。DB
 public class App { // Appクラス（処理をまとめるまとまり）です。ファイル名はApp.javaにします。
     static List<Todo> todos = new ArrayList<>(); // ★変更 Todoを貯める入れ物（List）です。中身をStringからTodoに変え、mainの外（クラス直下）に置きます。staticは「Appクラスにひとつだけある」という意味です。
     static int nextId = 1; // ★変更 次に追加するTodoに振る番号です。1から始めます。
-    static List<Todo> trash = new ArrayList<>(); // ★追加 済フォルダ（削除したTodoをしばらく置いておく入れ物）です。todosとは別のListです。
     static final int KEEP_DAYS = 30; // ★追加 済フォルダに置いておく日数（30日）です。static finalは「Appクラスにひとつだけあって、一度決めたら変えない値」という意味で、定数（決まった値）と呼びます。定数の名前は、全部大文字で単語を_でつなぐのが習慣です。
     static final Path CSV_FILE = Path.of("todos.csv"); // ★変更 前の保存先（todos.csv）です。今は、初めての起動でDBへ移すときだけ読みます。
     static Path DB_FILE = Path.of("todos.db"); // ★依頼追跡で変更 SQLiteのデータベースファイルの場所です。ふだんはtodos.dbですが、起動時の引数で変えられるようにfinalを外しました。
@@ -111,6 +120,13 @@ public class App { // Appクラス（処理をまとめるまとまり）です�
                 "CREATE TABLE IF NOT EXISTS secretary_seen (mail_key TEXT PRIMARY KEY, subject TEXT NOT NULL, result TEXT NOT NULL, seen_at TEXT NOT NULL)")) { // ★秘書 秘書が読んだメールを覚えておく表です。同じメールを2回読まないためと、秘書の仕事を画面で見せるために使います。
             ps.executeUpdate(); // ★秘書 上のSQLを実行します。
         } // ★秘書
+        for (String column : new String[] {"source", "due", "amount", "done_at", "trashed_at"}) { // ★済フォルダ todos表に足す5つの列です。
+            try (PreparedStatement ps = conn.prepareStatement("ALTER TABLE todos ADD COLUMN " + column + " TEXT NOT NULL DEFAULT ''")) { // ★済フォルダ 列を足すSQLです。前の版で作ったtodos.dbにも、あとから列を足せます。
+                ps.executeUpdate(); // ★済フォルダ 実行します。
+            } catch (SQLException e) { // ★済フォルダ もう列があるときは「重なっています」と断られるので、
+                // ★済フォルダ 何もしません（2回目からの起動ではいつもここに来ます）。
+            } // ★済フォルダ
+        } // ★済フォルダ
         if (firstTime && Files.exists(CSV_FILE)) { // ★追加 初めての起動で、しかもtodos.csvがあるときだけ、
             for (String line : Files.readAllLines(CSV_FILE, StandardCharsets.UTF_8)) { // ★追加 todos.csvをUTF-8で1行ずつ読みます（todos.csvは消しません）。
                 String[] parts = line.split(",", 3); // ★追加 最初の2つのカンマだけで「id」「done」「title」に区切ります。
@@ -123,11 +139,17 @@ public class App { // Appクラス（処理をまとめるまとまり）です�
     } // ★追加
 
     static void load() throws SQLException { // ★変更 【取得】データベースから全件を読み込んで、todos（List）に戻すメソッドです。
-        try (PreparedStatement ps = conn.prepareStatement("SELECT id, done, title FROM todos ORDER BY id"); // ★変更 全件を番号の小さい順に取り出すSQLです。
+        try (PreparedStatement ps = conn.prepareStatement("SELECT id, done, title, source, due, amount, done_at, trashed_at FROM todos ORDER BY id"); // ★変更 全件を番号の小さい順に取り出すSQLです。
              ResultSet rs = ps.executeQuery()) { // ★変更 SQLを実行し、結果の表をrsに受け取ります。
             while (rs.next()) { // ★変更 rs.next()で1行ずつ進みます。行が残っているあいだくり返します。
                 Todo todo = new Todo(rs.getInt("id"), rs.getString("title")); // ★変更 その行のidとtitleでTodoを作ります。
                 todo.setDone(rs.getInt("done") == 1); // ★変更 doneが1なら完了にします。
+                todo.setSource(rs.getString("source")); // ★済フォルダ どこから来たかを入れます。
+                todo.setDue(rs.getString("due")); // ★済フォルダ 期限を入れます。
+                todo.setAmount(rs.getString("amount")); // ★済フォルダ 金額を入れます。
+                todo.setDoneAt(rs.getString("done_at")); // ★済フォルダ 完了にした日時を入れます。
+                todo.setTrashedAt(rs.getString("trashed_at")); // ★済フォルダ 「削除」を押した日時を入れます。
+                todo = migrateOldMailTitle(todo); // ★済フォルダ 前の版で「【秘書】〜（期限 〜）」と題名に書いていたものを、列に分け直します。
                 todos.add(todo); // ★変更 作ったTodoをtodosに戻します。
                 if (todo.getId() >= nextId) { // ★変更 このidが今のnextId以上なら、
                     nextId = todo.getId() + 1; // ★変更 nextIdを「いちばん大きいidの次」にします。
@@ -137,20 +159,31 @@ public class App { // Appクラス（処理をまとめるまとまり）です�
     } // ★変更
 
     static void insertTodo(Todo todo) throws IOException { // ★追加 【登録】Todoを1件、データベースに入れるメソッドです。
-        try (PreparedStatement ps = conn.prepareStatement("INSERT INTO todos (id, done, title) VALUES (?, ?, ?)")) { // ★追加 ?の場所にあとから値を入れます（入力された文字をそのままSQLに混ぜないので安全です）。
+        try (PreparedStatement ps = conn.prepareStatement("INSERT INTO todos (id, done, title, source, due, amount, done_at, trashed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")) { // ★追加 ?の場所にあとから値を入れます（入力された文字をそのままSQLに混ぜないので安全です）。
             ps.setInt(1, todo.getId()); // ★追加 1つ目の?にidを入れます。
             ps.setInt(2, todo.isDone() ? 1 : 0); // ★追加 2つ目の?に、完了なら1、まだなら0を入れます。
             ps.setString(3, todo.getTitle()); // ★追加 3つ目の?にtitleを入れます。
+            ps.setString(4, todo.getSource()); // ★済フォルダ 4つ目の?に、どこから来たかを入れます。
+            ps.setString(5, todo.getDue()); // ★済フォルダ 5つ目の?に期限を入れます。
+            ps.setString(6, todo.getAmount()); // ★済フォルダ 6つ目の?に金額を入れます。
+            ps.setString(7, todo.getDoneAt()); // ★済フォルダ 7つ目の?に、完了にした日時を入れます。
+            ps.setString(8, todo.getTrashedAt()); // ★済フォルダ 8つ目の?に、「削除」を押した日時を入れます。
             ps.executeUpdate(); // ★追加 実行します。実行した時点でファイルに保存されます。
         } catch (SQLException e) { // ★追加 データベースで問題が起きたら、
             throw new IOException(e); // ★追加 IOExceptionに包んで伝えます（サーバーの処理の中ではIOExceptionしか伝えられないためです）。
         } // ★追加
     } // ★追加
 
-    static void updateDone(Todo todo) throws IOException { // ★追加 【更新】Todoの完了・未完了を、データベースに書き込むメソッドです。
-        try (PreparedStatement ps = conn.prepareStatement("UPDATE todos SET done = ? WHERE id = ?")) { // ★追加 指定した番号の行のdoneを書き換えるSQLです。
+    static void updateTodo(Todo todo) throws IOException { // ★済フォルダで変更 【更新】Todoの完了・未完了と、完了の日時・削除の日時などを、まとめてデータベースに書き込むメソッドです。
+        try (PreparedStatement ps = conn.prepareStatement("UPDATE todos SET done = ?, title = ?, source = ?, due = ?, amount = ?, done_at = ?, trashed_at = ? WHERE id = ?")) { // ★追加 指定した番号の行のdoneを書き換えるSQLです。
             ps.setInt(1, todo.isDone() ? 1 : 0); // ★追加 1つ目の?に、新しいdone（1か0）を入れます。
-            ps.setInt(2, todo.getId()); // ★追加 2つ目の?に、書き換える行のidを入れます。
+            ps.setString(2, todo.getTitle()); // ★済フォルダ 題名です。
+            ps.setString(3, todo.getSource()); // ★済フォルダ どこから来たかです。
+            ps.setString(4, todo.getDue()); // ★済フォルダ 期限です。
+            ps.setString(5, todo.getAmount()); // ★済フォルダ 金額です。
+            ps.setString(6, todo.getDoneAt()); // ★済フォルダ 完了にした日時です。
+            ps.setString(7, todo.getTrashedAt()); // ★済フォルダ 「削除」を押した日時です。
+            ps.setInt(8, todo.getId()); // ★済フォルダで変更 8つ目の?に、書き換える行のidを入れます。
             ps.executeUpdate(); // ★追加 実行します。
         } catch (SQLException e) { // ★追加
             throw new IOException(e); // ★追加
@@ -173,6 +206,80 @@ public class App { // Appクラス（処理をまとめるまとまり）です�
             throw new IOException(e); // ★追加
         } // ★追加
     } // ★追加
+
+    // ===== ここから 済フォルダ（完了の6件目から先と、削除したものを30日しまっておく場所） =====
+    static final int SHOW_DONE = 5; // ★済フォルダ 一覧に残す完了の数です。新しい順に5件までは、取り消し線を引いて一覧に出します。
+
+    static Todo migrateOldMailTitle(Todo todo) throws SQLException { // ★済フォルダ 前の版の「【秘書】やること（期限 2027-01-02・2,000円）」という題名を、題名・期限・金額の列に分け直すメソッドです。
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("^【秘書】(.*)（期限 (\\d{4}-\\d{2}-\\d{2})(?:・(.*))?）$").matcher(todo.getTitle()); // ★済フォルダ 前の版の題名の形かどうかを調べます。
+        if (!m.matches()) { // ★済フォルダ その形でなければ、
+            return todo; // ★済フォルダ そのまま返します。
+        } // ★済フォルダ
+        Todo fixed = new Todo(todo.getId(), m.group(1)); // ★済フォルダ 【秘書】と（期限〜）を外した題名で作り直します（titleはfinalなので作り直します）。
+        fixed.setDone(todo.isDone()); // ★済フォルダ 完了かどうかを引き継ぎます。
+        fixed.setSource("mail"); // ★済フォルダ メールから来たものにします。
+        fixed.setDue(m.group(2)); // ★済フォルダ 期限を列に入れます。
+        fixed.setAmount(m.group(3) == null ? "" : m.group(3)); // ★済フォルダ 金額があれば列に入れます。
+        fixed.setDoneAt(todo.getDoneAt()); // ★済フォルダ 完了の日時を引き継ぎます。
+        fixed.setTrashedAt(todo.getTrashedAt()); // ★済フォルダ 削除の日時を引き継ぎます。
+        try { // ★済フォルダ
+            updateTodo(fixed); // ★済フォルダ データベースも書き直します。次からはこの変換は起きません。
+        } catch (IOException e) { // ★済フォルダ
+            throw new SQLException(e); // ★済フォルダ load()はSQLExceptionを伝えるので、それに包み直します。
+        } // ★済フォルダ
+        return fixed; // ★済フォルダ 作り直したTodoを返します。
+    } // ★済フォルダ
+
+    static List<Todo> activeTodos() { // ★済フォルダ まだ終わっていない（削除もしていない）Todoを、番号の順に返すメソッドです。
+        List<Todo> list = new ArrayList<>(); // ★済フォルダ 入れ物です。
+        for (Todo todo : todos) { // ★済フォルダ 1件ずつ見て、
+            if (!todo.isDone() && !todo.isTrashed()) { // ★済フォルダ 未完了で、削除もしていなければ、
+                list.add(todo); // ★済フォルダ 足します。
+            } // ★済フォルダ
+        } // ★済フォルダ
+        return list; // ★済フォルダ 返します。
+    } // ★済フォルダ
+
+    static List<Todo> recentDone() { // ★済フォルダ 完了したTodoのうち、新しい順に5件までを返すメソッドです。これが一覧に取り消し線つきで残ります。
+        List<Todo> list = new ArrayList<>(); // ★済フォルダ 入れ物です。
+        for (Todo todo : todos) { // ★済フォルダ 1件ずつ見て、
+            if (todo.isDone() && !todo.isTrashed()) { // ★済フォルダ 完了していて、削除していなければ、
+                list.add(todo); // ★済フォルダ 足します。
+            } // ★済フォルダ
+        } // ★済フォルダ
+        list.sort((a, b) -> b.getDoneAt().compareTo(a.getDoneAt())); // ★済フォルダ 完了にした日時の新しい順に並べます。日時は「2026-12-06T21:40」の形なので、文字の大小で比べられます。
+        return list.size() > SHOW_DONE ? new ArrayList<>(list.subList(0, SHOW_DONE)) : list; // ★済フォルダ 5件より多ければ、先頭の5件だけを返します。
+    } // ★済フォルダ
+
+    static List<Todo> visibleTodos() { // ★済フォルダ 一覧に見えるTodo（未完了と、新しい完了5件）を返すメソッドです。件数の表示と /api/todos もこれを使います。
+        List<Todo> list = activeTodos(); // ★済フォルダ まず未完了を入れて、
+        list.addAll(recentDone()); // ★済フォルダ 後ろに新しい完了5件を足します。
+        return list; // ★済フォルダ 返します。
+    } // ★済フォルダ
+
+    static int folderCount() { // ★済フォルダ 済フォルダに入っている数を返すメソッドです。見えていないものは、全部済フォルダの中です。
+        return todos.size() - visibleTodos().size(); // ★済フォルダ 全体から、見えている数を引きます。
+    } // ★済フォルダ
+
+    static void sweepFolder() throws IOException { // ★済フォルダ 済フォルダの中で、30日たったものを完全に消すメソッドです。画面を開くたびに呼びます。
+        List<Todo> visible = visibleTodos(); // ★済フォルダ 見えているものです（これは消しません）。
+        LocalDate today = LocalDate.now(); // ★済フォルダ 今日の日付です。
+        List<Todo> expired = new ArrayList<>(); // ★済フォルダ 消すものをためる入れ物です。
+        for (Todo todo : todos) { // ★済フォルダ 1件ずつ見て、
+            if (visible.contains(todo)) { // ★済フォルダ 見えているものは、
+                continue; // ★済フォルダ 飛ばします。
+            } // ★済フォルダ
+            String base = todo.isDone() ? todo.getDoneAt() : todo.getTrashedAt(); // ★済フォルダ 30日を数え始める日時です。完了したものは完了の日、完了せずに削除したものは削除の日から数えます。
+            if (base.length() >= 10 && !today.isBefore(LocalDate.parse(base.substring(0, 10)).plusDays(KEEP_DAYS))) { // ★済フォルダ その日から30日たっていたら、
+                expired.add(todo); // ★済フォルダ 消すものに入れます。
+            } // ★済フォルダ
+        } // ★済フォルダ
+        for (Todo todo : expired) { // ★済フォルダ 消すものを1件ずつ、
+            todos.remove(todo); // ★済フォルダ 一覧から取り除き、
+            deleteTodo(todo.getId()); // ★済フォルダ データベースからも完全に消します。
+        } // ★済フォルダ
+    } // ★済フォルダ
+    // ===== 済フォルダはここまで =====
 
     static String escapeJson(String s) { // ★追加 文字列を、JSONの"〜"の中に入れても壊れない形に直す補助メソッドです。
         StringBuilder sb = new StringBuilder(); // ★追加 直した文字をためていく入れ物です（文字をたくさんつなぐときに速い道具です）。
@@ -395,7 +502,6 @@ public class App { // Appクラス（処理をまとめるまとまり）です�
     // ===== ここから 秘書（/secretary） =====
     static final String OLLAMA_URL = "http://localhost:11434/api/generate"; // ★秘書 Macの中で動いているOllamaの窓口です。localhost（このMac自身）なので、メールの中身はMacの外に出ません。
     static final String OLLAMA_MODEL = "gemma4:12b"; // ★秘書 使うモデルの名前です。名前にcloudの付かない、Macの中で動くモデルにします。
-    static final String SECRETARY_MARK = "【秘書】"; // ★秘書 秘書が書き込んだTodoの頭に付ける印です。だれが書いたかを一覧で見分けるためです。
     static String secretaryMessage = ""; // ★秘書 最後に秘書がしたことを、画面に出すために覚えておく場所です。
     static String secretaryRaw = ""; // ★秘書 Ollamaが返した答えそのものを覚えておく場所です（うまく読めなかったときに、自分の目で確かめるためです）。
 
@@ -487,15 +593,18 @@ public class App { // Appクラス（処理をまとめるまとまり）です�
 
     static String secretaryTitle(String[] item) { // ★秘書 {期限, やること, 金額} から、Todoの題名を作るメソッドです。
         String extra = item[2].isEmpty() || item[2].equals("-") ? "" : "・" + item[2]; // ★秘書 金額があるときだけ「・2,000円」を足します。
-        return SECRETARY_MARK + item[1] + "（期限 " + item[0] + extra + "）"; // ★秘書 例：【秘書】〇〇航空の遅延補償（12/3 XX123便）を申し込む（期限 2027-01-02・2,000円）
+        return item[1] + "（期限 " + item[0] + extra + "）"; // ★秘書 例：【秘書】〇〇航空の遅延補償（12/3 XX123便）を申し込む（期限 2027-01-02・2,000円）
     } // ★秘書
 
     static String addSecretaryTodo(String[] item) throws IOException { // ★秘書 秘書の印を付けたTodoを1件書き込み、その題名を返すメソッドです。貼ったときも、受信箱から拾ったときも、これを使います。
-        Todo newTodo = new Todo(nextId, secretaryTitle(item)); // ★秘書 秘書の印を付けた題名でTodoを1件作ります。
+        Todo newTodo = new Todo(nextId, item[1]); // ★秘書 やることを題名にしてTodoを1件作ります。
+        newTodo.setSource("mail"); // ★済フォルダ メールから来た印を付けます（画面では「メール」の札になります）。
+        newTodo.setDue(item[0]); // ★済フォルダ 期限を入れます。
+        newTodo.setAmount(item[2].equals("-") ? "" : item[2]); // ★済フォルダ 金額があれば入れます。
         todos.add(newTodo); // ★秘書 一覧に足します。
         insertTodo(newTodo); // ★秘書 データベースにも登録します（ふつうの「追加」と同じやり方です）。
         nextId++; // ★秘書 次のTodoのために、番号を1増やします。
-        return newTodo.getTitle(); // ★秘書 書き込んだ題名を返します。
+        return secretaryTitle(item); // ★秘書 書き込んだ内容（やること・期限・金額）を文にして返します。
     } // ★秘書
 
     // ----- ここから 受信箱を自分で読みに行く秘書 -----
@@ -504,7 +613,7 @@ public class App { // Appクラス（処理をまとめるまとまり）です�
     static Properties secretaryConfig = new Properties(); // ★秘書 読み込んだ設定です。
     static final ExecutorService web = Executors.newSingleThreadExecutor(); // ★秘書 画面の処理をする係です。1人だけなので、Todoの一覧やデータベースを書き換えるのは、いつもこの係だけになります（2人が同時に書き換えて壊れるのを防ぎます）。
     static final ScheduledExecutorService mailJob = Executors.newSingleThreadScheduledExecutor(); // ★秘書 決まった間隔で受信箱を読む係です。時間のかかる仕事（メールの受け取りとOllama）はこちらでします。
-    static volatile String mailStatus = "まだ受信箱を読んでいません"; // ★秘書 受信箱を読む係が、いま何をしているかです。volatileは「別の係が書き換えても、すぐに見えるようにする」という指定です。
+    static volatile String mailStatus = ""; // ★秘書 受信箱を読む係が、いま何をしているかです。volatileは「別の係が書き換えても、すぐに見えるようにする」という指定です。
 
     static void loadSecretaryConfig() throws IOException { // ★秘書 設定ファイルを読むメソッドです。なければ何もしません。
         if (Files.exists(SECRETARY_CONFIG)) { // ★秘書 設定ファイルがあれば、
@@ -634,8 +743,12 @@ public class App { // Appクラス（処理をまとめるまとまり）です�
                     read++; // ★秘書 読んだ数を1増やします。
                 } // ★秘書
             } // ★秘書
-            String now = LocalDateTime.now().format(DateTimeFormatter.ofPattern("M/d HH:mm")); // ★秘書 今の時刻を「12/6 21:40」の形にします。
-            mailStatus = now + " に受信箱を読みました。新しいメール " + read + " 通のうち、" + written + " 件をTodoに書き込みました"; // ★秘書 結果を画面に出してもらいます。
+            LocalDateTime now = LocalDateTime.now(); // ★秘書 今の日時です。
+            lastRunAt = hhmm(now); // ★画面 読んだ時刻を覚えます（画面の「前回」に出ます）。
+            lastRunRead = read; // ★画面 読んだ数を覚えます。
+            lastRunWritten = written; // ★画面 書き込んだ数を覚えます。
+            nextRunAt = hhmm(now.plusMinutes(Integer.parseInt(config("check.minutes", "30")))); // ★画面 次に読む時刻を覚えます。
+            mailStatus = "新しいメール " + read + " 通を読んで、" + written + " 件をTodoに書き込みました"; // ★秘書 結果を画面に出してもらいます。
         } catch (ConnectException e) { // ★秘書 つながらなかったら（Ollamaかメールサーバー）、
             mailStatus = "つながりませんでした（Ollamaのアプリが起動しているか、ネットにつながっているか確かめてください）"; // ★秘書 そう伝えます。読んだ記録はしないので、次の回にもう一度読みます。
         } catch (Exception e) { // ★秘書 そのほかの問題が起きたら、
@@ -644,49 +757,291 @@ public class App { // Appクラス（処理をまとめるまとまり）です�
     } // ★秘書
     // ----- 受信箱を自分で読みに行く秘書はここまで -----
 
-    static String secretaryHtml() throws IOException { // ★秘書 /secretaryの画面（HTML）を組み立てるメソッドです。
-        String html = "<!DOCTYPE html><html lang='ja'><head><meta charset='UTF-8'>"; // ★秘書 HTMLの書き始めです。
-        html += "<meta name='viewport' content='width=device-width, initial-scale=1'><title>秘書に頼む</title>"; // ★秘書 スマホ向けの設定と、タブの題名です。
-        html += "<style>body{font-family:sans-serif;max-width:760px;margin:24px auto;padding:0 12px;line-height:1.6}textarea{width:100%;box-sizing:border-box;font-size:15px}"; // ★秘書 見た目の設定です（1）。
-        html += "button{font-size:16px;padding:8px 16px}.msg{background:#fff4e8;border:1px solid #e07a1f;padding:8px 12px;border-radius:8px}pre{white-space:pre-wrap;background:#f3f4f7;padding:8px;border-radius:8px}</style>"; // ★秘書 見た目の設定です（2）。
-        html += "</head><body><h1>秘書に頼む</h1><p><a href='/'>Todoへ戻る</a></p>"; // ★秘書 見出しと、Todo画面へ戻るリンクです。
-        html += "<p>メールの中身を貼って「秘書に頼む」を押すと、Macの中のAI（" + OLLAMA_MODEL + "）が期限のあるやることを探して、Todoに書き込みます。メールはMacの外に出ません。</p>"; // ★秘書 使い方の説明です。
-        if (!secretaryMessage.isEmpty()) { // ★秘書 前に頼んだ結果があれば、
-            html += "<p class='msg'>" + escapeHtml(secretaryMessage) + "</p>"; // ★秘書 結果を目立つ枠で出します。
-        } // ★秘書
-        if (!secretaryRaw.isEmpty()) { // ★秘書 Ollamaの答えそのものがあれば、
-            html += "<p>Ollamaの答え：</p><pre>" + escapeHtml(secretaryRaw) + "</pre>"; // ★秘書 確かめられるように、そのまま出します。
-        } // ★秘書
-        html += "<h2>受信箱から自分で拾う</h2>"; // ★秘書 受信箱を自分で読みに行く部分の見出しです。
-        if (mailConfigured()) { // ★秘書 設定があれば、
-            html += "<p>" + config("check.minutes", "30") + "分ごとに、Gmailの受信箱（宣伝・SNSを除く、" + config("lookback.days", "2") + "日以内）を読みに行きます。</p>"; // ★秘書 いつ・どこを読むかを伝えます。
-            html += "<p class='msg'>" + escapeHtml(mailStatus) + "</p>"; // ★秘書 いまの様子を出します。
-            html += "<form method='post' action='/secretary/check'><button>今すぐ受信箱を読む</button></form>"; // ★秘書 待たずに読んでもらうボタンです。
-        } else { // ★秘書 設定がなければ、
-            html += "<p>secretary.properties がないので、受信箱は読みません（README の「受信箱から自分で拾う」を見てください）。</p>"; // ★秘書 設定の仕方の場所を伝えます。
-        } // ★秘書
-        html += "<h2>メールを貼って頼む</h2>"; // ★秘書 貼って頼む部分の見出しです。
-        html += "<form method='post' action='/secretary/ask' onsubmit=\"this.querySelector('button').textContent='秘書が読んでいます…（30秒ほどかかります）'\">"; // ★秘書 フォームの始まりです。押したあと、ボタンの文字を変えて待っていることを伝えます。
-        html += "<p><label>受信日 <input type='date' name='received' value='" + LocalDate.now() + "'></label></p>"; // ★秘書 受信日の欄です。最初は今日の日付にしておきます。
-        html += "<p><textarea name='mail' rows='12' placeholder='ここにメールの件名と本文を貼ってください'></textarea></p>"; // ★秘書 メールを貼る欄です。
-        html += "<p><button>秘書に頼む</button></p></form>"; // ★秘書 ボタンとフォームの終わりです。
-        html += "<h2>秘書が書き込んだTodo</h2><ul>"; // ★秘書 秘書が書いたものの一覧の見出しです。
-        for (Todo todo : todos) { // ★秘書 Todoを1件ずつ見て、
-            if (todo.getTitle().startsWith(SECRETARY_MARK)) { // ★秘書 秘書の印が付いているものだけ、
-                html += "<li>" + escapeHtml(todo.getTitle()) + (todo.isDone() ? "（完了）" : "") + "</li>"; // ★秘書 一覧に出します。完了したものには（完了）と付けます。
-            } // ★秘書
-        } // ★秘書
-        html += "</ul>"; // ★秘書 一覧を閉じます。
-        html += "<h2>秘書が最近読んだメール</h2><table style='border-collapse:collapse;width:100%'>"; // ★秘書 秘書の仕事の記録（日報）の見出しと表です。
-        for (String[] row : loadSeen()) { // ★秘書 読んだメールを新しい順に1行ずつ、
-            html += "<tr><td style='border-bottom:1px solid #ddd;padding:4px;white-space:nowrap'>" + escapeHtml(row[0]) + "</td><td style='border-bottom:1px solid #ddd;padding:4px'>" + escapeHtml(row[1]) + "</td><td style='border-bottom:1px solid #ddd;padding:4px'>" + escapeHtml(row[2]) + "</td></tr>"; // ★秘書 時刻・件名・結果を出します。
-        } // ★秘書
-        html += "</table></body></html>"; // ★秘書 表とHTML全体を閉じます。
-        return html; // ★秘書 組み立てたHTMLを返します。
-    } // ★秘書
+    // ===== ここから 画面（スマホとタブレットの両方に合わせる） =====
+    static final String CSS = """
+        :root{--ink:#1F2A44;--navy:#1F3B7A;--muted:#5A6680;--blue:#2F5FD0;--blue-soft:#E6EEFC;--paper:#FFFDF8;--rule:#DCE5F5;--mail:#9A3412;--mail-soft:#FFEDD5;--urgent:#C2410C}
+        *{box-sizing:border-box}
+        html{background:#D3E0F6}
+        body{margin:0;min-height:100vh;color:var(--ink);font:15px/1.6 'Noto Sans JP','Hiragino Sans',sans-serif;background:linear-gradient(160deg,#E8EFFB,#D3E0F6) fixed}
+        a{color:var(--blue)}
+        button,input,textarea{font:inherit;color:inherit}
+        h2{font-size:15px;margin:0 0 6px}
+        /* ---- スマホ（基本の形） ---- */
+        .topbar{display:none}
+        .wrap{padding:18px 12px 100px}
+        .aside{display:none}
+        /* ノート（リングの穴と、赤い余白線） */
+        .note{position:relative;background:var(--paper);border-radius:18px;box-shadow:0 8px 24px rgba(31,42,68,.10);padding:30px 16px 18px 30px}
+        .note::before{content:'';position:absolute;top:-9px;left:22px;right:22px;height:18px;background:radial-gradient(circle at 9px 9px,#E8EFFB 0 4px,#9DB4E2 5px 7px,transparent 8px) 0 0/34px 18px space no-repeat}
+        .note::after{content:'';position:absolute;top:0;bottom:0;left:18px;width:2px;background:#F0B8B8}
+        .head{display:flex;align-items:flex-end;justify-content:space-between;gap:8px;margin-bottom:12px}
+        .date{font-size:12px;color:var(--muted)}
+        .title{font-family:'Zen Maru Gothic',sans-serif;font-size:26px;font-weight:700;color:var(--navy);margin:2px 0 0}
+        .pill{font-size:12px;font-weight:700;color:var(--blue);background:var(--blue-soft);border-radius:999px;padding:5px 10px;white-space:nowrap}
+        .banner{display:flex;gap:8px;align-items:center;background:#FFF4E8;border:1px solid #F2C9A0;border-radius:12px;padding:10px 12px;font-size:13px;line-height:1.45;color:#7A3A0C;margin-bottom:12px}
+        .notice{display:flex;justify-content:space-between;align-items:center;gap:10px;background:var(--blue-soft);color:var(--navy);border-radius:12px;padding:8px 8px 8px 12px;font-size:14px;margin-bottom:12px}
+        .notice a{flex:none;display:inline-flex;align-items:center;min-height:40px;background:var(--blue);color:#fff;text-decoration:none;border-radius:999px;padding:0 16px;font-weight:700}
+        .add{display:flex;gap:8px;align-items:center;margin-bottom:4px}
+        .add input{flex:1;min-width:0;height:46px;border:0;border-bottom:2px dashed #B9C9EA;background:transparent;font-size:16px;padding:0 4px;outline:0}
+        .add input:focus{border-bottom-color:var(--blue)}
+        .btn{min-height:46px;padding:0 18px;border:0;border-radius:999px;background:var(--blue);color:#fff;font-weight:700;cursor:pointer}
+        .btn.wide{width:100%;border-radius:12px}
+        .btn.line{background:#fff;color:var(--blue);border:1px solid #B9C9EA;border-radius:10px;min-height:44px}
+        /* 一覧の1行 */
+        .list{list-style:none;margin:0;padding:0}
+        .item{display:flex;align-items:flex-start;gap:12px;padding:12px 0;border-bottom:1px solid var(--rule)}
+        .check{flex:none;width:24px;height:24px;margin-top:1px;border:2px solid #9DB4E2;border-radius:6px;background:#fff;display:grid;place-items:center}
+        .done .check{background:var(--blue);border-color:var(--blue)}
+        .body{flex:1;min-width:0}
+        .t{font-weight:500;overflow-wrap:anywhere}
+        .done .t{color:#8A94A8;font-weight:400;text-decoration:line-through}
+        .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+        .chip{font-size:11px;font-weight:700;border-radius:6px;padding:2px 7px;background:#EEF0F4;white-space:nowrap}
+        .chip.mail{color:var(--mail);background:var(--mail-soft)}
+        .chip.due{color:var(--navy);background:var(--blue-soft)}
+        .chip.urgent{color:#fff;background:var(--urgent)}
+        .done .chip{opacity:.6}
+        .del{flex:none;display:inline-flex;align-items:center;min-height:32px;font-size:12px;color:var(--muted);text-decoration:none;padding:0 8px;border-radius:999px}
+        .del:hover{color:#B91C1C;background:#FDECEC}
+        .empty{color:var(--muted);text-align:center;padding:28px 0;margin:0}
+        .folder{display:flex;gap:10px;align-items:center;margin-top:12px;background:#F6F8FC;border:1px solid #E1E7F2;border-radius:12px;padding:12px 14px}
+        .folder b{font-size:14px}.folder b span{font-weight:500;color:var(--muted)}
+        .folder small{display:block;font-size:11px;line-height:1.5;color:var(--muted)}
+        .clear{text-align:right;margin:8px 0 0}
+        .clear button{background:none;border:0;color:var(--muted);font-size:12px;cursor:pointer;min-height:36px;padding:0 10px;border-radius:999px}
+        .clear button:hover{color:#B91C1C;background:#FDECEC}
+        /* Secretary のカード */
+        .card{background:#fff;border-radius:16px;padding:14px;box-shadow:0 6px 18px rgba(31,42,68,.08);margin-bottom:12px}
+        .sec-head{display:flex;align-items:center;gap:10px}
+        .sec-head div{flex:1;min-width:0}
+        .sec-head b{display:block;font-size:15px}
+        .sec-head small{display:block;font-size:12px;color:var(--muted)}
+        .icon{flex:none;width:40px;height:40px;border-radius:12px;background:var(--mail-soft);display:grid;place-items:center}
+        .badge{flex:none;font-size:11px;font-weight:700;border-radius:999px;padding:3px 9px}
+        .badge.on{color:#166534;background:#DCFCE7}.badge.off{color:var(--muted);background:#EEF0F4}
+        .stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;text-align:center;margin:12px 0}
+        .stats div{background:#F4F7FC;border-radius:10px;padding:8px 4px}
+        .stats small{display:block;font-size:11px;color:var(--muted)}.stats b{font-size:16px}
+        .stats .w{background:#FFF4E8}.stats .w small,.stats .w b{color:var(--mail)}
+        .status{font-size:12px;color:var(--muted);text-align:center;margin:8px 0 0}
+        .log{list-style:none;margin:0;padding:0}
+        .log li{display:flex;gap:10px;padding:8px 0;border-bottom:1px solid #E6ECF6;font-size:13px;line-height:1.45}
+        .log li:last-child{border-bottom:0}
+        .log time{flex:none;width:44px;font-size:12px;color:var(--muted)}
+        .log .r{display:block;font-size:12px;color:var(--muted)}.log .r.w{font-weight:700;color:var(--mail)}
+        details summary{cursor:pointer;font-weight:700;min-height:44px;display:flex;align-items:center}
+        textarea{width:100%;border:1px solid #C9D3E6;border-radius:10px;padding:8px 10px;font-size:14px}
+        label.small{font-size:13px;color:var(--muted)}
+        .msg{background:#FFF4E8;border:1px solid #F2C9A0;border-radius:10px;padding:8px 12px;font-size:13px}
+        pre{white-space:pre-wrap;background:#F3F4F7;padding:8px;border-radius:8px;font-size:12px}
+        .privacy{font-size:11px;line-height:1.5;color:var(--muted);margin:4px 4px 0}
+        .page-head{margin:0 4px 12px}.page-head p{margin:2px 0 0;font-size:12px;color:var(--muted)}
+        /* 下の切り替えボタン（スマホだけ） */
+        .tabs{position:fixed;left:0;right:0;bottom:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));background:#fff;border-top:1px solid var(--rule);padding:6px 8px calc(10px + env(safe-area-inset-bottom))}
+        .tabs a{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;min-height:48px;font-size:11px;color:var(--muted);text-decoration:none}
+        .tabs a[aria-current]{color:var(--blue);font-weight:700}
+        .tabs .n{position:absolute;top:2px;left:calc(50% + 6px);min-width:16px;height:16px;border-radius:8px;background:var(--urgent);color:#fff;font-size:10px;display:grid;place-items:center;padding:0 4px}
+        /* ---- タブレットより広い画面（幅900px以上） ---- */
+        @media (min-width:900px){
+          .topbar{display:flex;align-items:center;justify-content:space-between;gap:16px;max-width:1240px;margin:0 auto;padding:20px 28px 0}
+          .brand{font-family:'Zen Maru Gothic',sans-serif;font-size:22px;font-weight:700;color:var(--navy)}
+          .brand span{margin-left:12px;font-family:'Noto Sans JP',sans-serif;font-size:13px;font-weight:400;color:var(--muted)}
+          .seg{display:flex;gap:4px;background:rgba(255,255,255,.7);border-radius:999px;padding:4px}
+          .seg a{display:flex;align-items:center;min-height:40px;padding:0 18px;border-radius:999px;text-decoration:none;color:var(--navy);font-size:14px}
+          .seg a[aria-current]{background:var(--blue);color:#fff;font-weight:700}
+          .wrap{max-width:1240px;margin:0 auto;padding:22px 28px 32px;display:flex;gap:22px;align-items:flex-start}
+          .main{flex:1;min-width:0}
+          .aside{display:block;flex:none;width:380px}
+          .tabs{display:none}
+          .note{padding:34px 30px 22px 54px}
+          .note::before{left:40px;right:40px}
+          .note::after{left:34px}
+          .title{font-size:32px}
+          .item{align-items:center}
+          .body{display:flex;align-items:center;gap:12px}
+          .t{flex:1;min-width:0}
+          .chips{margin:0;flex-wrap:nowrap}
+          .page-head .title{display:none}
+        }
+        """; // ★画面 見た目の決まり（CSS）です。Javaの「テキストブロック（3つの"で囲む書き方）」で、何行もの文字をそのまま書いています。幅900px未満はスマホの形、900px以上はタブレットの形（左にノート、右にSecretary）になります。
+
+    static final String ICON_MAIL = "<svg width='22' height='22' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><rect x='3' y='5' width='18' height='14' rx='2'/><path d='M3 7l9 6 9-6'/></svg>"; // ★画面 封筒の絵（メール）です。
+    static final String ICON_LIST = "<svg width='22' height='22' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M9 6h11M9 12h11M9 18h11'/><path d='M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2'/></svg>"; // ★画面 チェックつきの一覧の絵（Todo）です。
+    static final String ICON_DESK = "<svg width='22' height='22' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M4 4h16v16H4z'/><path d='M8 9h8M8 13h5'/></svg>"; // ★画面 伝票の絵（依頼）です。
+    static final String ICON_FOLDER = "<svg width='22' height='22' viewBox='0 0 24 24' fill='none' stroke='#5A6680' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M3 7h18v13H3z'/><path d='M3 7l2-3h14l2 3'/><path d='M9 12h6'/></svg>"; // ★画面 箱の絵（済フォルダ）です。
+    static final String ICON_CHECK = "<svg width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='#fff' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M5 12l5 5 9-10'/></svg>"; // ★画面 チェックの印です。
+
+    static volatile String lastRunAt = ""; // ★画面 受信箱を最後に読んだ時刻（例：21:40）です。
+    static volatile int lastRunRead = 0; // ★画面 最後に読んだとき、新しく読んだメールの数です。
+    static volatile int lastRunWritten = 0; // ★画面 最後に読んだとき、Todoに書き込んだ数です。
+    static volatile String nextRunAt = ""; // ★画面 次に読む時刻（例：22:10）です。
+
+    static String hhmm(LocalDateTime t) { // ★画面 日時を「21:40」の形にするメソッドです。
+        return t.format(DateTimeFormatter.ofPattern("HH:mm")); // ★画面 時と分だけにして返します。
+    } // ★画面
+
+    static String layout(String title, String tab, String main, String aside) { // ★画面 どの画面にも共通の外枠（上の帯・下の切り替えボタン）を付けて、HTML全体を組み立てるメソッドです。
+        String html = "<!DOCTYPE html><html lang='ja'><head><meta charset='UTF-8'>"; // ★画面 HTMLの書き始めです。
+        html += "<meta name='viewport' content='width=device-width, initial-scale=1, viewport-fit=cover'><title>" + escapeHtml(title) + "</title>"; // ★画面 スマホの幅に合わせる設定と、タブの題名です。
+        html += "<link rel='stylesheet' href='https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700&family=Zen+Maru+Gothic:wght@500;700&display=swap'>"; // ★画面 文字の形（Noto Sans JPと、丸みのあるZen Maru Gothic）を読み込みます。
+        html += "<style>" + CSS + "</style></head><body>"; // ★画面 見た目の決まりを入れて、中身を始めます。
+        String date = LocalDate.now().format(DateTimeFormatter.ofPattern("M月d日（E）", Locale.JAPANESE)); // ★画面 今日の日付を「12月6日（日）」の形にします。
+        html += "<header class='topbar'><div class='brand'>わたしのTodo<span>" + date + "</span></div><nav class='seg' aria-label='画面の切り替え'>"; // ★画面 タブレットで見える上の帯です。
+        html += navLink("/", "Todo", tab.equals("todo")) + navLink("/secretary", "Secretary", tab.equals("secretary")) + navLink("/desk", "依頼の追跡", false); // ★画面 3つの画面へのリンクです。
+        html += "</nav></header><div class='wrap'><div class='main'>" + main + "</div>"; // ★画面 帯を閉じて、左（スマホでは全部）の中身を入れます。
+        if (!aside.isEmpty()) { // ★画面 右の欄の中身があれば、
+            html += "<aside class='aside' aria-label='Secretary'>" + aside + "</aside>"; // ★画面 右の欄に入れます（スマホでは見えません）。
+        } // ★画面
+        html += "</div><nav class='tabs' aria-label='画面の切り替え'>"; // ★画面 スマホで見える、下の切り替えボタンです。
+        html += tabLink("/", "Todo", ICON_LIST, tab.equals("todo"), 0); // ★画面 Todoのボタンです。
+        html += tabLink("/secretary", "Secretary", ICON_MAIL, tab.equals("secretary"), tab.equals("secretary") ? 0 : lastRunWritten); // ★画面 Secretaryのボタンです。最後に書き込んだ数を、赤い丸で知らせます。
+        html += tabLink("/desk", "依頼", ICON_DESK, false, 0); // ★画面 依頼の追跡のボタンです。
+        html += "</nav></body></html>"; // ★画面 HTML全体を閉じます。
+        return html; // ★画面 組み立てたHTMLを返します。
+    } // ★画面
+
+    static String navLink(String href, String label, boolean current) { // ★画面 上の帯のリンクを1つ作るメソッドです。
+        return "<a href='" + href + "'" + (current ? " aria-current='page'" : "") + ">" + label + "</a>"; // ★画面 いまの画面ならaria-currentを付けます（色が変わり、読み上げでも分かります）。
+    } // ★画面
+
+    static String tabLink(String href, String label, String icon, boolean current, int badge) { // ★画面 下の切り替えボタンを1つ作るメソッドです。
+        String n = badge > 0 ? "<span class='n' aria-label='新着" + badge + "件'>" + badge + "</span>" : ""; // ★画面 数があれば赤い丸を付けます。
+        return "<a href='" + href + "'" + (current ? " aria-current='page'" : "") + ">" + icon + label + n + "</a>"; // ★画面 絵と文字を縦に並べたボタンです。
+    } // ★画面
+
+    static String dueText(Todo todo) { // ★画面 期限の札の文字を作るメソッドです。近いときは「あと2日」も付けます。
+        LocalDate due = LocalDate.parse(todo.getDue()); // ★画面 期限を日付にします。
+        String text = "期限 " + due.format(DateTimeFormatter.ofPattern("M/d（E）", Locale.JAPANESE)); // ★画面 「期限 1/2（土）」の形です。
+        long left = ChronoUnit.DAYS.between(LocalDate.now(), due); // ★画面 今日から期限まで、あと何日かです。
+        if (todo.isDone()) { // ★画面 完了していれば、
+            return text; // ★画面 日付だけにします。
+        } else if (left < 0) { // ★画面 過ぎていたら、
+            return text + " 期限切れ"; // ★画面 「期限切れ」と付けます。
+        } else if (left == 0) { // ★画面 今日なら、
+            return text + " 今日まで"; // ★画面 「今日まで」と付けます。
+        } else if (left <= 3) { // ★画面 3日以内なら、
+            return text + " あと" + left + "日"; // ★画面 「あと2日」と付けます。
+        } // ★画面
+        return text; // ★画面 まだ先なら、日付だけです。
+    } // ★画面
+
+    static String todoRow(Todo todo) { // ★画面 一覧の1行を作るメソッドです。
+        String chips = ""; // ★画面 小さな札を並べる文字です。
+        if (todo.fromMail()) { // ★画面 メールから来たものなら、
+            chips += "<span class='chip mail'>メール</span>"; // ★画面 「メール」の札を付けます。
+        } // ★画面
+        if (!todo.getDue().isEmpty()) { // ★画面 期限があれば、
+            boolean urgent = !todo.isDone() && ChronoUnit.DAYS.between(LocalDate.now(), LocalDate.parse(todo.getDue())) <= 3; // ★画面 完了しておらず、3日以内（過ぎたものも）なら目立たせます。
+            chips += "<span class='chip " + (urgent ? "urgent" : "due") + "'>" + dueText(todo) + "</span>"; // ★画面 期限の札です。
+        } // ★画面
+        if (!todo.getAmount().isEmpty() && !todo.getAmount().equals("-")) { // ★画面 金額があれば、
+            chips += "<span class='chip'>" + escapeHtml(todo.getAmount()) + "</span>"; // ★画面 金額の札です。
+        } // ★画面
+        String html = "<li class='item" + (todo.isDone() ? " done" : "") + "'>"; // ★画面 1行の始まりです。完了ならdoneを付けて、取り消し線を引きます。
+        html += "<a class='check' href='/done?id=" + todo.getId() + "' aria-label='" + (todo.isDone() ? "完了を外す" : "完了にする") + "'>" + (todo.isDone() ? ICON_CHECK : "") + "</a>"; // ★画面 チェック欄です。押すと完了・未完了が切り替わります。
+        html += "<div class='body'><div class='t'>" + escapeHtml(todo.getTitle()) + "</div>"; // ★画面 やることの文字です（記号は安全な形に直してから出します）。
+        html += chips.isEmpty() ? "" : "<div class='chips'>" + chips + "</div>"; // ★画面 札があれば並べます。
+        html += "</div><a class='del' href='/delete?id=" + todo.getId() + "'>削除</a></li>"; // ★画面 「削除」と、1行の終わりです。
+        return html; // ★画面 返します。
+    } // ★画面
+
+    static String todoMain(String query) throws IOException { // ★画面 Todoの画面（ノートの部分）を組み立てるメソッドです。
+        sweepFolder(); // ★画面 開くたびに、済フォルダで30日たったものを消します。
+        List<Todo> active = activeTodos(); // ★画面 まだ終わっていないものです。
+        List<Todo> done = recentDone(); // ★画面 新しい完了5件です。
+        String date = LocalDate.now().format(DateTimeFormatter.ofPattern("M月d日（E）", Locale.JAPANESE)); // ★画面 今日の日付です。
+        String html = "<main class='note'><div class='head'><div><div class='date'>" + date + "</div><h1 class='title'>わたしのTodo</h1></div>"; // ★画面 ノートと見出しの始まりです。
+        html += "<span class='pill'>" + (active.size() + done.size()) + "件中" + done.size() + "件 完了</span></div>"; // ★画面 「N件中M件 完了」です。一覧に見えている分だけを数えます（済フォルダの分は数えません）。
+        if (lastRunWritten > 0) { // ★画面 最後に受信箱を読んだとき、書き込んだものがあれば、
+            html += "<div class='banner'>" + ICON_MAIL.replace("currentColor", "#B4530F") + "<div><b>メールから" + lastRunWritten + "件書き込みました</b><br>" + lastRunAt + " に受信箱を読みました</div></div>"; // ★画面 オレンジのお知らせを出します。
+        } // ★画面
+        if ("msg=trash".equals(query)) { // ★画面 削除したあとなら、
+            html += "<p class='notice'><span>済フォルダに入れました</span><a href='/undo'>元に戻す</a></p>"; // ★画面 お知らせと「元に戻す」ボタンです。
+        } else if ("msg=cleared".equals(query)) { // ★画面 全部消したあとなら、
+            html += "<p class='notice'><span>" + lastDeletedIds.size() + "件を済フォルダに入れました</span><a href='/undo'>元に戻す</a></p>"; // ★画面 件数と「元に戻す」ボタンです。
+        } else if ("msg=restored".equals(query)) { // ★画面 元に戻したあとなら、
+            html += "<p class='notice'><span>元に戻しました</span></p>"; // ★画面 そう伝えます。
+        } // ★画面
+        html += "<form class='add' method='post' action='/add'><label for='todo' style='position:absolute;left:-9999px'>やることを入力</label><input id='todo' name='todo' placeholder='やることを入力' autocomplete='off'><button class='btn'>追加</button></form>"; // ★画面 追加の欄です。
+        if (active.isEmpty() && done.isEmpty()) { // ★画面 何もなければ、
+            html += "<p class='empty'>やることは、いまゼロです</p>"; // ★画面 そう出します。
+        } else { // ★画面 あれば、
+            html += "<ul class='list'>"; // ★画面 一覧の始まりです。
+            for (Todo todo : active) { // ★画面 未完了を先に、
+                html += todoRow(todo); // ★画面 1行ずつ足します。
+            } // ★画面
+            for (Todo todo : done) { // ★画面 新しい完了5件をその下に、
+                html += todoRow(todo); // ★画面 取り消し線つきで足します。
+            } // ★画面
+            html += "</ul>"; // ★画面 一覧を閉じます。
+        } // ★画面
+        int folder = folderCount(); // ★画面 済フォルダに入っている数です。
+        html += "<div class='folder'>" + ICON_FOLDER + "<div><b>済フォルダ <span>" + folder + "件</span></b><small>完了の6件目より古いものと、削除したものを保管しています。完了（削除）から30日たつと、完全に消えます</small></div></div>"; // ★画面 済フォルダは件数だけを出します（中身は見せません）。
+        html += "<form class='clear' method='post' action='/clear'><button>全部消す（済フォルダへ）</button></form></main>"; // ★画面 「全部消す」は、見えているものを済フォルダに入れます。元に戻せます。
+        return html; // ★画面 返します。
+    } // ★画面
+
+    static String secretaryCards(boolean aside, String back) throws IOException { // ★画面 Secretaryのカード（見張りの様子・日報・メールを貼る欄）を組み立てるメソッドです。asideがtrueなら、タブレットの右の欄用に少し短くします。
+        boolean on = mailConfigured(); // ★画面 受信箱を読む設定があるかどうかです。
+        String html = "<section class='card'><div class='sec-head'><span class='icon' style='color:#B4530F'>" + ICON_MAIL + "</span><div>"; // ★画面 1枚目のカードの始まりです。
+        html += aside ? "<h2 style='margin:0;font-family:\"Zen Maru Gothic\",sans-serif;font-size:20px;color:#1F3B7A'>Secretary</h2>" : "<b>受信箱を見張っています</b>"; // ★画面 右の欄では「Secretary」を見出しにします。
+        html += "<small>" + (on ? "受信箱を" + config("check.minutes", "30") + "分ごとに読みます・宣伝とSNSは読みません" : "受信箱を読む設定がありません") + "</small></div>"; // ★画面 いつ・どこを読むかです。
+        html += "<span class='badge " + (on ? "on'>動作中" : "off'>未設定") + "</span></div>"; // ★画面 動いているかどうかの札です。
+        html += "<div class='stats'><div><small>前回</small><b>" + (lastRunAt.isEmpty() ? "－" : lastRunAt) + "</b></div><div><small>読んだメール</small><b>" + lastRunRead + "通</b></div><div class='w'><small>書き込み</small><b>" + lastRunWritten + "件</b></div></div>"; // ★画面 前回の時刻・読んだ数・書き込んだ数です。
+        if (on) { // ★画面 設定があれば、
+            html += "<form method='post' action='/secretary/check'><input type='hidden' name='back' value='" + back + "'><button class='btn wide'>今すぐ受信箱を読む</button></form>"; // ★画面 待たずに読んでもらうボタンです。
+            String next = nextRunAt.isEmpty() ? "" : "次は " + nextRunAt + " に読みます"; // ★画面 次に読む時刻の文です。
+            html += "<p class='status'>" + escapeHtml(mailStatus.isEmpty() ? next : mailStatus + (next.isEmpty() ? "" : "（" + next + "）")) + "</p>"; // ★画面 いまの様子と、次に読む時刻です。
+        } else { // ★画面 設定がなければ、
+            html += "<p class='status'>README の「受信箱から自分で拾う」を見て、secretary.properties を作ってください</p>"; // ★画面 設定の仕方の場所を伝えます。
+        } // ★画面
+        html += "</section><section class='card'><h2>日報（読んだメール）</h2><ul class='log'>"; // ★画面 2枚目のカード（日報）の始まりです。
+        List<String[]> seen = loadSeen(); // ★画面 秘書が最近読んだメールです。
+        int limit = aside ? 6 : 20; // ★画面 右の欄では6件、Secretaryの画面では20件まで出します。
+        for (int i = 0; i < seen.size() && i < limit; i++) { // ★画面 新しい順に、
+            String[] row = seen.get(i); // ★画面 {読んだ時刻, 件名, 結果} です。
+            boolean wrote = row[2].startsWith("書き込んだ"); // ★画面 書き込んだかどうかです。
+            html += "<li><time>" + escapeHtml(row[0].length() >= 16 ? row[0].substring(11, 16) : row[0]) + "</time><div>" + escapeHtml(row[1]) + "<span class='r" + (wrote ? " w" : "") + "'>" + escapeHtml(row[2]) + "</span></div></li>"; // ★画面 時刻・件名・結果を1行にします。
+        } // ★画面
+        if (seen.isEmpty()) { // ★画面 まだ1通も読んでいなければ、
+            html += "<li>まだ読んだメールはありません</li>"; // ★画面 そう出します。
+        } // ★画面
+        html += "</ul></section>"; // ★画面 日報を閉じます。
+        boolean open = aside || !secretaryMessage.isEmpty(); // ★画面 貼る欄は、タブレットの右の欄では開いておき、スマホのSecretaryの画面では、結果があるときだけ開いておきます。
+        html += "<section class='card'><details" + (open ? " open" : "") + "><summary>メールを貼って読んでもらう</summary>"; // ★画面 3枚目のカード（メールを貼る欄）です。detailsは押すと開いたり閉じたりする部品です。
+        if (!secretaryMessage.isEmpty()) { // ★画面 前に頼んだ結果があれば、
+            html += "<p class='msg'>" + escapeHtml(secretaryMessage) + "</p>"; // ★画面 結果を出します。
+        } // ★画面
+        if (!secretaryRaw.isEmpty() && !aside) { // ★画面 AIの答えそのものがあれば（Secretaryの画面だけ）、
+            html += "<pre>" + escapeHtml(secretaryRaw) + "</pre>"; // ★画面 確かめられるように出します。
+        } // ★画面
+        html += "<form method='post' action='/secretary/ask' onsubmit=\"this.querySelector('button').textContent='読んでいます…（30秒ほど）'\"><input type='hidden' name='back' value='" + back + "'>"; // ★画面 フォームの始まりです。押したら、ボタンの文字を変えて待っていることを伝えます。
+        html += "<p><label class='small'>受信日 <input type='date' name='received' value='" + LocalDate.now() + "'></label></p>"; // ★画面 受信日の欄です。
+        html += "<textarea name='mail' rows='" + (aside ? 3 : 8) + "' aria-label='メールの件名と本文' placeholder='Gmail以外のメールは、ここに件名と本文を貼ってください'></textarea>"; // ★画面 メールを貼る欄です。
+        html += "<p style='text-align:right;margin:8px 0 0'><button class='btn line'>読んでもらう</button></p></form></details></section>"; // ★画面 ボタンと、カードの終わりです。
+        html += "<p class='privacy'>メールを読むAIは、このMacの中（Ollama の " + OLLAMA_MODEL + "）だけで動きます。メールの中身は外に出ません。</p>"; // ★画面 安全の決まりを一言だけ出します。
+        return html; // ★画面 返します。
+    } // ★画面
+
+    static String secretaryPage() throws IOException { // ★画面 Secretaryの画面（/secretary）の中身を組み立てるメソッドです。
+        String html = "<div class='page-head'><h1 class='title'>Secretary</h1><p>メールを読んで、期限のあるやることを「わたしのTodo」に書き込みます</p></div>"; // ★画面 見出しです。
+        html += secretaryCards(false, "/secretary"); // ★画面 カードを並べます。
+        html += "<section class='card'><h2>メールから書き込んだTodo</h2><ul class='list'>"; // ★画面 メールから来たTodoの一覧です。
+        int count = 0; // ★画面 出した数です。
+        for (Todo todo : visibleTodos()) { // ★画面 一覧に見えているものから、
+            if (todo.fromMail()) { // ★画面 メールから来たものだけを、
+                html += todoRow(todo); // ★画面 Todoの画面と同じ形で出します。
+                count++; // ★画面 数えます。
+            } // ★画面
+        } // ★画面
+        html += count == 0 ? "<li class='empty'>まだありません</li>" : ""; // ★画面 1件もなければ、そう出します。
+        html += "</ul></section>"; // ★画面 閉じます。
+        return html; // ★画面 返します。
+    } // ★画面
+    // ===== 画面はここまで =====
     // ===== 秘書（/secretary）はここまで =====
 
-    static int lastDeletedId = 0; // ★追加 最後に削除したTodoの番号を覚えておく場所です。「元に戻す」ボタンで、どれを戻すかに使います。0は「まだ何も削除していない」という意味です。
+    static List<Integer> lastDeletedIds = new ArrayList<>(); // ★済フォルダ 最後に削除した（全部消したときは全部の）番号です。「元に戻す」で使います。
 
     public static void main(String[] args) throws Exception { // main（実行の入口）です。throws Exceptionは例外（実行中の問題）を呼び出し元に伝える指定です。
         if (args.length > 0) { // ★依頼追跡 起動時に引数（例：java -cp ".:lib/*" App test.db）が付いていたら、
@@ -703,7 +1058,6 @@ public class App { // Appクラス（処理をまとめるまとまり）です�
             // 「/」へのアクセスを受けたときの処理をここに直接書きます。exchangeは今回の通信を扱うものです。
             String path = exchange.getRequestURI().getPath(); // アクセスされたパス（URLの「/hello」のような部分）を取り出して、変数pathに入れます。
             String method = exchange.getRequestMethod(); // アクセスの種類（GET＝見るだけ、POST＝データを送る）を取り出して、変数methodに入れます。
-            trash.removeIf(todo -> !LocalDate.now().isBefore(todo.getDeletedOn().plusDays(KEEP_DAYS))); // ★追加 アクセスのたびに、済フォルダに入って30日たったものを消します。LocalDate.now()は「今日の日付」です。todo.getDeletedOn().plusDays(KEEP_DAYS)は「済フォルダに入れた日に30日を足した日」（消去する日）です。isBeforeは「〜より前か」を調べ、前ならtrue（はい）を返します。つまり「今日が消去日より前」ならまだ残し、その前に付いた!（〜でない）で「今日が消去日より前ではない＝消去日当日かそれより後」になったものだけを、removeIf（条件に合うものを取り除く）で消します。
             String message; // 返す文字を入れる変数messageを先に用意します。中身は下の分岐で決めます。
             exchange.getResponseHeaders().set("Content-Type", "text/plain; charset=UTF-8"); // ヘッダー（返す内容の説明）で、普通の文章をUTF-8（日本語も扱える文字の表し方）で返すと伝えます。分岐より前に置き、/todosだけ後で上書きできるようにします。
             if (path.equals("/add") && method.equals("POST")) { // パスが「/add」で、かつ（&&）POSTで送られてきたときだけ、この中を実行します。
@@ -728,7 +1082,8 @@ public class App { // Appクラス（処理をまとめるまとまり）です�
                         for (Todo todo : todos) {
                             if (todo.getId() == id) {
                             todo.setDone(!todo.isDone());
-                                updateDone(todo); // ★変更 完了を切り替えたあと、データベースのdoneも書き換えます。
+                                todo.setDoneAt(todo.isDone() ? LocalDateTime.now().toString() : ""); // ★済フォルダ 完了にしたら、その日時を覚えます（新しい完了5件を選ぶのと、30日を数えるのに使います）。外したら空に戻します。
+                                updateTodo(todo); // ★済フォルダで変更 完了を切り替えたあと、データベースも書き換えます。
                                 break;
                             }
                         }
@@ -739,127 +1094,42 @@ public class App { // Appクラス（処理をまとめるまとまり）です�
                 exchange.sendResponseHeaders(303, -1);
                 exchange.close();
                 return;
-            } else if (path.equals("/delete") && method.equals("GET")) { // ★追加（作り直し） パスが「/delete」で、GET（リンクを押したとき）のときです。
-                String query = exchange.getRequestURI().getQuery(); // ★追加（作り直し） URLの「?」より後ろ（例：id=2）を取り出します。付いていなければnull（空っぽ）です。
-                if (query != null && query.startsWith("id=") && query.length() > 3) { // ★追加（作り直し） nullでなく、「id=」で始まり、その後ろに何か書いてあるときだけ中に入ります。
-                    try { // ★追加（作り直し） try（失敗するかもしれない処理を試す）を始めます。
-                        int id = Integer.parseInt(query.substring(3)); // ★追加（作り直し） 「id=」の3文字を取り除き、残りを数（int）に変えます。数字でないと失敗します。
-                        for (Todo todo : todos) { // ★追加 一覧（todos）を1件ずつ見ていきます。
-                            if (todo.getId() == id) { // ★追加 番号が一致したら、
-                                todo.setDeletedOn(LocalDate.now()); // ★追加 済フォルダに入れた日として、今日の日付（LocalDate.now()）を書き込みます。
-                                trash.add(todo); // ★追加 そのTodoを済フォルダ（trash）に入れます。
-                                lastDeletedId = id; // ★追加 「元に戻す」ボタンで使うために、最後に削除した番号として覚えておきます。
-                                break; // ★追加 見つかったので、くり返しを抜けます。
-                            } // ★追加
-                        } // ★追加
-                        todos.removeIf(todo -> todo.getId() == id); // ★追加（作り直し） 番号が一致したTodoを一覧（todos）から取り除きます。済フォルダには入れたので、なくなりはしません。
-                        deleteTodo(id); // ★変更 データベースからも、その番号の行を消します（済フォルダは今までどおりメモリ上に置きます）。
-                    } catch (NumberFormatException e) { // ★追加（作り直し） 数字でなかったときはここに来ます。
-                    } // ★追加（作り直し） 中は空にして、何もしません。
-                } // ★追加（作り直し）
-                exchange.getResponseHeaders().set("Location", "/?msg=trash"); // ★変更 戻り先を「/?msg=trash」にします。「?msg=trash」は、一覧の画面に「済フォルダに入れました」と表示してもらうための合図です。
-                exchange.sendResponseHeaders(303, -1); // ★追加（作り直し） 303（別のページへ移ってね）を返します。本文はなし（-1）です。
-                exchange.close(); // ★追加（作り直し） この通信を終わらせます。
-                return; // ★追加（作り直し） ここで抜けます。
-            } else if (path.equals("/restore") && method.equals("GET")) { // ★追加 パスが「/restore」（戻す）で、GETのときです。
-                String query = exchange.getRequestURI().getQuery(); // ★追加 URLの「?」より後ろ（例：id=2）を取り出します。
-                if (query != null && query.startsWith("id=") && query.length() > 3) { // ★追加 /deleteと同じ3つの条件を確かめます。
-                    try { // ★追加 失敗するかもしれない処理を試します。
-                        int id = Integer.parseInt(query.substring(3)); // ★追加 「id=」の後ろを数に変えます。
-                        for (Todo todo : trash) { // ★追加 済フォルダ（trash）の中を1件ずつ見ていきます。
-                            if (todo.getId() == id) { // ★追加 番号が一致したら、
-                                todo.setDeletedOn(null); // ★追加 済フォルダから出すので、入れた日（deletedOn）をnull（空っぽ）に戻します。一覧にあるTodoは、入れた日を持たない決まりだからです。
-                                todos.add(todo); // ★追加 そのTodoを一覧（todos）に戻します。このときは一覧の一番後ろに入ります。
-                                insertTodo(todo); // ★変更 データベースにも、同じ番号でもう一度登録します。
-                                break; // ★追加 見つかったので、くり返しを抜けます。
-                            } // ★追加
-                        } // ★追加
-                        trash.removeIf(todo -> todo.getId() == id); // ★追加 戻したTodoを、済フォルダから取り除きます。
-                        todos.sort((a, b) -> a.getId() - b.getId()); // ★追加 一覧を番号（id）の小さい順に並べ直し、戻したTodoを元の位置にします。sortは「並べ替える」命令です。(a, b) -> a.getId() - b.getId() はラムダ式（その場で書く小さな処理）で、2件aとbを比べるやり方を教えています。引き算の答えがマイナスならaが先、プラスならbが先、0なら同じ、と決まっているので、番号の小さい順になります。
-                    } catch (NumberFormatException e) { // ★追加 数字でなかったときはここに来ます。
-                    } // ★追加 中は空にして、何もしません。
-                } // ★追加
-                exchange.getResponseHeaders().set("Location", "/?msg=restored"); // ★追加 戻り先を「/?msg=restored」にします。一覧の画面に「元に戻しました。」と表示してもらうための合図です。
-                exchange.sendResponseHeaders(303, -1); // ★追加 303を返します。本文はなし（-1）です。
-                exchange.close(); // ★追加 この通信を終わらせます。
-                return; // ★追加 ここで抜けます。
-                        } else if (path.equals("/clear") && method.equals("POST")) { // 「全部消す」ボタンから送られてきたとき
-                todos.clear(); // List の中身を全部消します。
-                deleteAll(); // ★変更 データベースの行も全部消します。
-                exchange.getResponseHeaders().set("Location", "/"); // 戻り先は "/" だと伝えます。
-                exchange.sendResponseHeaders(303, -1); // 303 を返します。本文はなし（-1）です。
-                exchange.close(); // この通信を終わらせます。
-                return; // ここで抜けます。
-            
+            } else if (path.equals("/delete") && method.equals("GET")) { // ★済フォルダで作り直し 「削除」が押されたら、
+                int id = parseId(formValue(exchange.getRequestURI().getQuery() == null ? "" : exchange.getRequestURI().getQuery(), "id")); // ★済フォルダ URLの「?id=3」から番号を取り出します。
+                for (Todo todo : todos) { // ★済フォルダ 1件ずつ見て、
+                    if (todo.getId() == id && !todo.isTrashed()) { // ★済フォルダ 番号が一致したら、
+                        todo.setTrashedAt(LocalDateTime.now().toString()); // ★済フォルダ 削除した日時を書き込みます。これで済フォルダに入ります（消えるわけではありません）。
+                        updateTodo(todo); // ★済フォルダ データベースにも書き込みます。
+                        lastDeletedIds = new ArrayList<>(List.of(id)); // ★済フォルダ 「元に戻す」のために、削除した番号を覚えます。
+                        break; // ★済フォルダ 見つかったので抜けます。
+                    } // ★済フォルダ
+                } // ★済フォルダ
+                redirect(exchange, "/?msg=trash"); // ★済フォルダ 一覧に戻って、「済フォルダに入れました」と「元に戻す」を出してもらいます。
+                return; // ★済フォルダ ここで抜けます。
+            } else if ((path.equals("/undo") || path.equals("/restore")) && method.equals("GET")) { // ★済フォルダ 「元に戻す」が押されたら（/restore?id=〜 は前の版のリンクのためです）、
+                String q = exchange.getRequestURI().getQuery(); // ★済フォルダ URLの「?」より後ろです。
+                List<Integer> ids = path.equals("/restore") ? List.of(parseId(formValue(q == null ? "" : q, "id"))) : lastDeletedIds; // ★済フォルダ 戻す番号です。/undoなら、最後に削除したもの全部です。
+                for (Todo todo : todos) { // ★済フォルダ 1件ずつ見て、
+                    if (ids.contains(todo.getId()) && todo.isTrashed()) { // ★済フォルダ 戻す番号で、削除されていたら、
+                        todo.setTrashedAt(""); // ★済フォルダ 削除の日時を空に戻します。これで一覧に戻ります。
+                        updateTodo(todo); // ★済フォルダ データベースにも書き込みます。
+                    } // ★済フォルダ
+                } // ★済フォルダ
+                lastDeletedIds = new ArrayList<>(); // ★済フォルダ 2回戻さないように、覚えていた番号を空にします。
+                redirect(exchange, "/?msg=restored"); // ★済フォルダ 一覧に戻って、「元に戻しました」を出してもらいます。
+                return; // ★済フォルダ ここで抜けます。
+            } else if (path.equals("/clear") && method.equals("POST")) { // ★済フォルダで作り直し 「全部消す」が押されたら、
+                lastDeletedIds = new ArrayList<>(); // ★済フォルダ 「元に戻す」のための番号を、空から集め直します。
+                String now = LocalDateTime.now().toString(); // ★済フォルダ 今の日時です。
+                for (Todo todo : visibleTodos()) { // ★済フォルダ 一覧に見えているものを1件ずつ、
+                    todo.setTrashedAt(now); // ★済フォルダ 済フォルダに入れて、
+                    updateTodo(todo); // ★済フォルダ データベースにも書き込み、
+                    lastDeletedIds.add(todo.getId()); // ★済フォルダ 番号を覚えます。
+                } // ★済フォルダ
+                redirect(exchange, "/?msg=cleared"); // ★済フォルダ 一覧に戻って、件数と「元に戻す」を出してもらいます。
+                return; // ★済フォルダ ここで抜けます。
             } else if (path.equals("/")) { // パスが「/」（トップページ）のときです。この行は元のままです。
-                String html = "<!DOCTYPE html><html lang='ja'><head><meta charset='UTF-8'>"; // ★変更 HTMLの書き始めです。「これはHTMLの文書」「日本語のページ」「文字はUTF-8（日本語も扱える文字の表し方）」と宣言し、head（ページの設定を書く場所）を開きます。
-                html += "<meta name='viewport' content='width=device-width, initial-scale=1'>"; // ★追加 スマホでも画面の幅に合わせて、ちょうどよい大きさで表示されるようにします。
-                html += "<title>わたしのTodo</title>"; // ★追加 ブラウザのタブに出る題名を「わたしのTodo」にします。
-                html += "<link rel='stylesheet' href='https://fonts.googleapis.com/css2?family=Klee+One:wght@400;600&display=swap'>"; // ★追加 Googleフォント（ネットから借りる文字の形）の「Klee One」という手書き風の文字を読み込みます。
-                html += "<style>"; // ★追加 ここから見た目の決まり（CSS）を書き始めます。
-                html += ":root{--ink:#1f3b66;--muted:#7a8fb0;--rule:#d6e6f8;--accent:#2f6fed;--danger:#d14343;--paper:#fffefa}"; // ★追加 よく使う色に名前を付けて、まとめて決めておきます（文字の紺色、うすい文字色、罫線の色、強調の青、危険の赤、紙のクリーム色）。
-                html += "*{box-sizing:border-box}"; // ★追加 すべての部品で、幅や高さに内側の余白と枠線を含めて数えるようにし、大きさをそろえやすくします。
-                html += "body{margin:0;min-height:100vh;color:var(--ink);font:17px/1.6 'Klee One','Hiragino Maru Gothic ProN','Hiragino Sans',sans-serif;background:linear-gradient(160deg,#f2f8ff 0%,#dcecff 45%,#bfdcff 100%) fixed}"; // ★追加 ページ全体の土台を整えます。外の余白をなくし、画面の高さいっぱいに広げ、文字の色・大きさ・行の高さ・書体を決め、背景を水色のグラデーション（色がなめらかに変わる塗り）にします。
-                html += ".card{position:relative;max-width:580px;margin:64px auto;padding:40px 28px 28px 64px;background:var(--paper) linear-gradient(90deg,transparent 46px,rgba(232,110,110,.45) 46px 48px,transparent 48px);border-radius:6px 6px 16px 16px;box-shadow:0 24px 48px rgba(47,111,237,.18),0 3px 0 #e3ecfa}"; // ★追加 メモ帳の紙（card）を整えます。幅の上限を決めて真ん中に置き、内側に余白をとり、クリーム色の紙の左側に赤い縦線を1本引き、角を丸め、下に影を付けて浮いて見せます。
-                html += ".card::before{content:'';position:absolute;top:-11px;left:28px;right:28px;height:22px;background:radial-gradient(circle at 11px 11px,#fff 0 4px,#8fb2e3 5px 7px,transparent 8px) 0 0/30px 22px space no-repeat}"; // ★追加 紙の上のふちに、リングノートの穴のような丸い模様を横一列に並べて描きます。
-                html += "header{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:18px}"; // ★追加 見出しの段（header）を整えます。題名と件数を横に並べ、左端と右端に分けて置き、下に余白をとります。
-                html += "h1{margin:0;font-size:30px;font-weight:600;letter-spacing:.04em;background:linear-gradient(90deg,#1f3b66,#2f6fed);-webkit-background-clip:text;background-clip:text;color:transparent}"; // ★追加 題名（h1）を整えます。大きく少し太い文字にし、文字の間を少し空け、文字そのものを紺から青へのグラデーションで塗ります。
-                html += ".count{font-size:13px;color:var(--accent);background:#eaf2ff;padding:2px 10px;border-radius:999px}"; // ★追加 件数の表示（count）を整えます。小さめの青い文字を、うす青の丸いラベルの中に入れます。
-                html += ".add{display:flex;gap:8px;margin-bottom:12px}"; // ★追加 追加フォーム（add）を整えます。入力欄とボタンを横に並べ、間を空け、下に余白をとります。
-                html += ".add input{flex:1;min-width:0;font:inherit;padding:8px 4px;border:0;border-bottom:2px dashed #b9d3f3;background:transparent;color:inherit;outline:0}"; // ★追加 入力欄を整えます。残りの幅いっぱいに広げ、枠をなくして下だけ点線にし、背景を透明にして紙に直接書くように見せます。
-                html += ".add input:focus{border-bottom-color:var(--accent)}"; // ★追加 入力欄を選んでいる（focus）あいだは、下の点線を青くします。
-                html += "button{font:inherit;cursor:pointer;border:0}"; // ★追加 すべてのボタンを整えます。まわりと同じ書体にし、マウスを乗せると指の形にし、枠線をなくします。
-                html += ".add button{padding:8px 20px;border-radius:999px;color:#fff;background:linear-gradient(135deg,#6aa8ff,#2f6fed);box-shadow:0 6px 14px rgba(47,111,237,.3)}"; // ★追加 「追加」ボタンを整えます。丸い形にし、白い文字で青のグラデーションに塗り、下に影を付けます。
-                html += ".add button:hover{filter:brightness(1.06)}"; // ★追加 「追加」ボタンにマウスを乗せた（hover）とき、少し明るくします。
-                html += ".list{list-style:none;margin:0;padding:0 0 96px;background:repeating-linear-gradient(to bottom,transparent 0 47px,var(--rule) 47px 48px)}"; // ★追加 一覧（list）を整えます。行頭の黒丸を消し、下に余白をとり、48pxごとに罫線（ノートの横線）をくり返し引きます。
-                html += ".list li{display:flex;align-items:center;gap:12px;height:48px}"; // ★追加 一覧の1行（li）を整えます。チェック・やること・削除を横に並べて上下の真ん中にそろえ、行の高さを罫線と同じ48pxにします。
-                html += ".check{flex:none;width:22px;height:22px;border:2px solid #9fbbe0;border-radius:6px;display:grid;place-items:center;text-decoration:none;color:#fff;font-size:14px;font-weight:700;line-height:1;background:#fff}"; // ★追加 チェック欄（check）を整えます。22pxの角の丸い四角にして、中の印（✓）を真ん中に置き、リンクの下線を消します。
-                html += ".check:hover{border-color:var(--accent)}.done .check{border-color:transparent;background:linear-gradient(135deg,#6aa8ff,#2f6fed)}"; // ★追加 チェック欄にマウスを乗せたら枠を青くします。完了（done）の行では、チェック欄を青のグラデーションで塗りつぶします。
-                html += ".title{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}"; // ★追加 やることの文字（title）を整えます。残りの幅いっぱいに広げ、長すぎるときは1行に収めて、はみ出た分を「…」にします。
-                html += ".done .title{color:var(--muted);text-decoration:line-through;text-decoration-color:#9fbbe0}"; // ★追加 完了（done）の行では、やることの文字をうすい色にして、取り消し線を引きます。
-                html += ".del{flex:none;font-size:13px;text-decoration:none;color:var(--muted);padding:2px 10px;border-radius:999px}.del:hover{color:var(--danger);background:#fdecec}"; // ★追加 「削除」リンク（del）を整えます。小さめのうすい文字にして下線を消し、マウスを乗せると赤い文字とうす赤の丸い背景になります。
-                html += ".empty{margin:0;height:144px;line-height:48px;padding-top:48px;text-align:center;color:var(--muted);background:repeating-linear-gradient(to bottom,transparent 0 47px,var(--rule) 47px 48px)}"; // ★追加 Todoが1件もないときの文（empty）を整えます。罫線の入った3行分の高さをとり、2行目の真ん中に、うすい文字で表示します。
-                html += ".clear{margin-top:16px;text-align:right}.clear button{background:transparent;color:var(--muted);font-size:13px;padding:4px 10px;border-radius:999px}.clear button:hover{color:var(--danger);background:#fdecec}"; // ★追加 「全部消す」（clear）を整えます。右下に小さく目立たない形で置き、マウスを乗せると赤くします（うっかり押さないように控えめにしています）。
-                html += ".notice{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 14px;padding:10px 14px;border-radius:10px;background:#eaf2ff;color:var(--accent);font-size:14px}.notice a{flex:none;color:#fff;text-decoration:none;font-size:13px;padding:4px 14px;border-radius:999px;background:linear-gradient(135deg,#6aa8ff,#2f6fed)}"; // ★追加 お知らせの帯（notice）を整えます。文と「元に戻す」ボタンを横に並べて左右に分け、うす青の角の丸い帯にします。「元に戻す」ボタンは白い文字で青のグラデーション（色がなめらかに変わる塗り）の丸い形にします。
-                html += ".trash{margin-top:22px;padding-top:14px;border-top:2px dashed #d6e6f8}.trash h2{margin:0 0 6px;font-size:16px;color:var(--muted)}.trash ul{list-style:none;margin:0;padding:0}.trash li{display:flex;align-items:center;gap:10px;height:40px;color:var(--muted);font-size:15px}.trash .t{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-decoration:line-through;text-decoration-color:#c9d8ec}.trash .left{flex:none;font-size:12px}.trash a{flex:none;font-size:13px;text-decoration:none;color:var(--accent);padding:2px 10px;border:1px solid #cfe0f7;border-radius:999px}.trash a:hover{background:#eaf2ff}"; // ★追加 済フォルダ（trash）を整えます。上に点線で区切りを入れ、見出しを小さくうすい色にし、各行は文字・残り日数・「戻す」を横に並べます。文字には取り消し線を引き、残り日数は小さく、「戻す」は青い枠の丸いボタンにします。
-                html += "@media (max-width:600px){.card{margin:28px 12px;padding:36px 16px 20px 52px;background:var(--paper) linear-gradient(90deg,transparent 36px,rgba(232,110,110,.45) 36px 38px,transparent 38px)}}"; // ★追加 画面の幅が600px以下（スマホなど）のときだけ、紙のまわりと内側の余白を小さくし、赤い縦線も左に寄せます。
-                html += "</style></head><body><main class='card'>"; // ★追加 見た目の決まり（CSS）とhead（設定の場所）をここで閉じ、body（画面に出る中身）を開きます。そして紙（card）の部分を始めます。
-                int doneCount = 0; // ★追加 完了したTodoの数を数える入れ物です。0から始めます。
-                for (Todo todo : todos) { // ★追加 一覧（todos）を1件ずつ見ていきます。済フォルダ（trash）は別のListなので数えません。
-                    if (todo.isDone()) { // ★追加 完了していたら、
-                        doneCount++; // ★追加 完了の数を1増やします。
-                    } // ★追加
-                } // ★追加
-                html += "<header><h1>わたしのTodo</h1><span class='count'>" + todos.size() + "件中" + doneCount + "件 完了</span></header>"; // ★変更 題名「わたしのTodo」と「N件中M件 完了」を出します。todos.size()は一覧の全件数、doneCountはそのうち完了した数です。0件のときは「0件中0件 完了」になります。
-                String msg = exchange.getRequestURI().getQuery(); // ★追加 URLの「?」より後ろ（例：msg=trash）を取り出して、変数msgに入れます。ふつうに「/」を開いたときは何も付いていないので、null（空っぽ）になります。
-                if ("msg=trash".equals(msg)) { // ★追加 msgが「msg=trash」と同じなら、削除したあとに来たということです。equalsは「中身の文字が同じか」を調べます。文字列"msg=trash"を左に置くのは、msgがnull（空っぽ）でも止まらないようにするためです。msg.equals("msg=trash")と書くと、msgがnullのときに「空っぽのものに頼みごとをした」というエラー（NullPointerException）で止まってしまいます。左の"msg=trash"は決して空っぽにならないので安全です。
-                    html += "<p class='notice'><span>済フォルダに入れました。30日後に自動で消去されます。</span><a href='/restore?id=" + lastDeletedId + "'>元に戻す</a></p>"; // ★追加 お知らせの帯を出し、右に「元に戻す」ボタンを付けます。ボタンの行き先には、最後に削除した番号（lastDeletedId）を書き込むので、押すといま消したものが戻ります。
-                } else if ("msg=restored".equals(msg)) { // ★追加 msgが「msg=restored」と同じなら、戻したあとに来たということです。ここも同じ理由で文字列を左に置いています。
-                    html += "<p class='notice'><span>元に戻しました。</span></p>"; // ★追加 お知らせの帯に「元に戻しました。」とだけ出します。
-                } // ★追加 どちらでもない（ふつうに開いた）ときは、お知らせは出しません。
-                html += "<form class='add' method='post' action='/add'><input name='todo' placeholder='やることを入力' autocomplete='off'><button>追加</button></form>"; // ★追加 追加フォーム（入力欄と追加ボタン）を出します。空のときは入力欄に「やることを入力」とうすく表示し、ブラウザが過去の入力を候補に出さないようにします。送り先は元と同じ/addです。
-                if (todos.isEmpty()) { // ★追加 todos.isEmpty()は、Listが空っぽ（Todoが0件）かどうかを調べて、空ならtrue（はい）、1件でもあればfalse（いいえ）を返します。空のときだけ、すぐ下の1行を実行します。
-                    html += "<p class='empty'>やることは、いまゼロです</p>"; // ★追加 Todoが0件のときは、一覧のかわりに「やることは、いまゼロです」と表示します。
-                } else { // ★追加 そうでない（1件以上ある）ときは、下の一覧を作ります。
-                    html += "<ul class='list'>"; // ★追加 一覧（箇条書き）の始まり「<ul>」を足します。list（ノートの罫線）の見た目を使います。
-                    for (Todo todo : todos) { // ★追加 for（くり返し）で、todosの中身を1件ずつ取り出してtodoに入れ、下の1行をくり返します。
-                        html += "<li class='" + (todo.isDone() ? "done" : "") + "'><a class='check' href='/done?id=" + todo.getId() + "' aria-label='完了を切り替え'>" + (todo.isDone() ? "✓" : "") + "</a><span class='title'>" + todo.getTitle() + "</span><a class='del' href='/delete?id=" + todo.getId() + "'>削除</a></li>"; // ★変更 1件分の行を足します。(todo.isDone() ? "done" : "")は条件演算子（if / elseを1行で書く方法）で、「?」の前の条件がtrueなら「:」の左の"done"、falseなら右の""（空っぽ）になります。if (todo.isDone()) { "done" } else { "" } と同じ意味です。これで完了した行だけclass='done'が付き、取り消し線などの見た目になります。チェック欄の中の印も同じしくみで、完了なら「✓」、まだなら空っぽにしています。チェック欄を押すと/done、「削除」を押すと/deleteへ、そのTodoの番号（id）を付けて移動します。
-                    } // ★追加 くり返しはここまでです。
-                    html += "</ul>"; // ★追加 一覧の終わり「</ul>」を足して閉じます。
-                } // ★追加 空かどうかの分かれ道はここまでです。
-                html += "<form class='clear' method='post' action='/clear'><button>全部消す</button></form>"; // ★変更 一番下に「全部消す」ボタンを出します。clearの見た目（右寄せで控えめ）を付けました。送り先は元と同じ/clearです。
-                if (!trash.isEmpty()) { // ★追加 済フォルダが空っぽでない（!は「〜でない」）ときだけ、済フォルダを表示します。
-                    html += "<section class='trash'><h2>済フォルダ（" + trash.size() + "件）</h2><ul>"; // ★追加 済フォルダのまとまり（section）を始め、見出しに件数を出し、箇条書きを始めます。trash.size()は済フォルダの件数です。
-                    for (Todo todo : trash) { // ★追加 済フォルダの中を1件ずつ取り出して、下の2行をくり返します。
-                        long left = ChronoUnit.DAYS.between(LocalDate.now(), todo.getDeletedOn().plusDays(KEEP_DAYS)); // ★追加 消去されるまで、あと何日かを数えて変数leftに入れます。ChronoUnit.DAYS.between(A, B)は「日付Aから日付Bまで何日あるか」を数えます。Aは今日（LocalDate.now()）、Bは消去する日（入れた日にplusDays(KEEP_DAYS)で30日を足した日）です。longは、intより大きな数まで入る数の入れ物で、betweenがこの形で答えを返すので合わせています。
-                        html += "<li><span class='t'>" + todo.getTitle() + "</span><span class='left'>あと" + left + "日で消去</span><a href='/restore?id=" + todo.getId() + "'>戻す</a></li>"; // ★追加 1件分の行を足します。やることの文字、「あと◯日で消去」、そのTodoの番号を書き込んだ「戻す」ボタンを並べます。
-                    } // ★追加 くり返しはここまでです。
-                    html += "</ul></section>"; // ★追加 箇条書きと済フォルダのまとまりを閉じます。
-                } // ★追加
-                html += "<p><a href='/desk'>依頼の追跡（/desk）へ</a></p>"; // ★依頼追跡 /deskへのリンクを1行だけ足します。
-                html += "<p><a href='/secretary'>秘書に頼む（/secretary）へ</a></p>"; // ★秘書 /secretaryへのリンクを1行だけ足します。
-                html += "</main></body></html>"; // ★追加 紙（card）、body（中身）、HTML全体を順に閉じて、書き終わりにします。
-                message = html; // 組み立てたHTMLを、返す中身にします。この行は元のままです。
+                message = layout("わたしのTodo", "todo", todoMain(exchange.getRequestURI().getQuery()), secretaryCards(true, "/")); // ★画面で作り直し 左にTodoのノート、右（タブレットだけ）にSecretaryを並べた画面を組み立てます。
                 exchange.getResponseHeaders().set("Content-Type", "text/html; charset=UTF-8"); // 「/」のときだけ、HTMLとしてUTF-8で返すと伝えます（上で決めたtext/plainを上書きします）。この行は元のままです。
             } else { // どのパスにも当てはまらなかったときの受け皿です。
                 message = "ページが見つかりません";
@@ -876,8 +1146,9 @@ public class App { // Appクラス（処理をまとめるまとまり）です�
                 return; // ★追加 ここで抜けます。
             } // ★追加
             String json = "["; // ★追加 JSONの配列（[ ]で囲んだ並び）の始まりです。
-            for (int i = 0; i < todos.size(); i++) { // ★追加 todosを0番目から1件ずつ見ていきます。
-                Todo todo = todos.get(i); // ★追加 i番目のTodoを取り出します。
+            List<Todo> visible = visibleTodos(); // ★済フォルダ 一覧に見えているもの（済フォルダの分を除く）です。
+            for (int i = 0; i < visible.size(); i++) { // ★済フォルダで変更 見えているものを0番目から1件ずつ見ていきます。
+                Todo todo = visible.get(i); // ★済フォルダで変更 i番目のTodoを取り出します。
                 if (i > 0) { // ★追加 2件目からは、
                     json += ","; // ★追加 前の1件との間にカンマを入れます。
                 } // ★追加
@@ -969,15 +1240,16 @@ public class App { // Appクラス（処理をまとめるまとまり）です�
                         secretaryMessage = "途中で止まりました"; // ★秘書 そう伝えます。
                     } // ★秘書
                 } // ★秘書
-                redirect(exchange, "/secretary"); // ★秘書 303で/secretaryに戻ってもらいます（再読み込みで二重に頼まないためです）。
+                redirect(exchange, "/".equals(formValue(form, "back")) ? "/" : "/secretary"); // ★画面で変更 押した画面（Todoの画面か、Secretaryの画面）に303で戻ってもらいます（再読み込みで二重に頼まないためです）。
             } else if (path.equals("/secretary/check") && method.equals("POST")) { // ★秘書 「今すぐ受信箱を読む」が押されたら、
+                String form = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8); // ★画面 送られてきた中身（戻り先）を読みます。
                 if (mailConfigured()) { // ★秘書 設定があれば、
                     mailStatus = "受信箱を読んでいます…"; // ★秘書 読み始めたことを画面に出し、
                     mailJob.submit(App::checkMailbox); // ★秘書 受信箱を読む係に頼みます。終わるのを待たずに画面へ戻ります。
                 } // ★秘書
-                redirect(exchange, "/secretary"); // ★秘書 /secretaryに戻ってもらいます。
+                redirect(exchange, "/".equals(formValue(form, "back")) ? "/" : "/secretary"); // ★画面で変更 押した画面に戻ってもらいます。
             } else if (path.equals("/secretary") && method.equals("GET")) { // ★秘書 /secretaryを開いたときは、
-                sendText(exchange, "text/html; charset=UTF-8", secretaryHtml()); // ★秘書 画面を返します。
+                sendText(exchange, "text/html; charset=UTF-8", layout("Secretary", "secretary", secretaryPage(), "")); // ★画面で変更 Secretaryの画面を、共通の外枠に入れて返します。
             } else { // ★秘書 それ以外は、
                 exchange.sendResponseHeaders(404, -1); // ★秘書 404（見つかりません）を返します。
                 exchange.close(); // ★秘書 この通信を終わらせます。
@@ -985,9 +1257,14 @@ public class App { // Appクラス（処理をまとめるまとまり）です�
         }); // ★秘書 /secretaryの処理はここまでです。
         server.setExecutor(web); // ★秘書 画面の処理を、画面の係（1人）にまかせます。
         loadSecretaryConfig(); // ★秘書 秘書の設定ファイルを読みます。
+        List<String[]> seenBefore = loadSeen(); // ★画面 前に読んだメールの記録です。
+        if (!seenBefore.isEmpty() && seenBefore.get(0)[0].length() >= 16) { // ★画面 記録があれば、
+            lastRunAt = seenBefore.get(0)[0].substring(11, 16); // ★画面 いちばん新しい記録の時刻を「前回」にします（アプリを起動し直しても「－」にならないようにするためです）。
+        } // ★画面
         if (mailConfigured()) { // ★秘書 設定があれば、
             int minutes = Integer.parseInt(config("check.minutes", "30")); // ★秘書 何分ごとに読むかです。
             mailJob.scheduleWithFixedDelay(App::checkMailbox, 1, minutes, TimeUnit.MINUTES); // ★秘書 起動の1分後から、minutes分ごとに受信箱を読みます。前の回が終わってから数えるので、重なりません。
+            nextRunAt = hhmm(LocalDateTime.now().plusMinutes(1)); // ★画面 最初に読む時刻（1分後）を覚えます。
             System.out.println("秘書：" + minutes + "分ごとに受信箱を読みます"); // ★秘書 ターミナルに知らせます。
         } else { // ★秘書 設定がなければ、
             System.out.println("秘書：secretary.properties がないので、受信箱は読みません"); // ★秘書 そう知らせます。
