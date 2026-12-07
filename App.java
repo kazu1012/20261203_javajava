@@ -261,7 +261,7 @@ public class App { // Appクラス（処理をまとめるまとまり）です�
         return list; // ★依頼追跡 読み出した一覧を返します。
     } // ★依頼追跡
 
-    static String escapeHtml(String s) { // ★依頼追跡 利用者が入れた文字を、HTMLに入れても画面が崩れない形に直すメソッドです。
+    static String escapeHtml(String s) { // ★共通 Todoと依頼追跡の入力文字を、HTMLに入れても画面が崩れない形に直すメソッドです。
         return s.replace("&", "&amp;") // ★依頼追跡 &は最初に直します（あとで作る&lt;などの&を二重に直さないためです）。
                 .replace("<", "&lt;") // ★依頼追跡 < を直します。
                 .replace(">", "&gt;") // ★依頼追跡 > を直します。
@@ -379,7 +379,7 @@ public class App { // Appクラス（処理をまとめるまとまり）です�
         if (args.length > 0) { // ★依頼追跡 起動時に引数（例：java -cp ".:lib/*" App test.db）が付いていたら、
             DB_FILE = Path.of(args[0]); // ★依頼追跡 そのファイルをDBとして使います。付いていなければtodos.dbのままです。
         } // ★依頼追跡
-        HttpServer server = HttpServer.create(new InetSocketAddress(8080), 0); // ポート（通信の窓口）8080で待ち受けるサーバーを用意します。
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 8080), 0); // このPC内だけで接続できるアドレスの、ポート（通信の窓口）8080で待ち受けます。
         openDb(); // ★変更 起動時にtodos.dbにつなぎます（無ければ作り、初回だけtodos.csvの内容を移します）。
         load(); // ★変更 データベースから全件を読み込みます。
         System.out.println("保存先: " + DB_FILE.toAbsolutePath()); // ★変更 todos.dbの場所（フルパス）をターミナルに1行表示します。
@@ -530,7 +530,7 @@ public class App { // Appクラス（処理をまとめるまとまり）です�
                 } else { // ★追加 そうでない（1件以上ある）ときは、下の一覧を作ります。
                     html += "<ul class='list'>"; // ★追加 一覧（箇条書き）の始まり「<ul>」を足します。list（ノートの罫線）の見た目を使います。
                     for (Todo todo : todos) { // ★追加 for（くり返し）で、todosの中身を1件ずつ取り出してtodoに入れ、下の1行をくり返します。
-                        html += "<li class='" + (todo.isDone() ? "done" : "") + "'><a class='check' href='/done?id=" + todo.getId() + "' aria-label='完了を切り替え'>" + (todo.isDone() ? "✓" : "") + "</a><span class='title'>" + todo.getTitle() + "</span><a class='del' href='/delete?id=" + todo.getId() + "'>削除</a></li>"; // ★変更 1件分の行を足します。(todo.isDone() ? "done" : "")は条件演算子（if / elseを1行で書く方法）で、「?」の前の条件がtrueなら「:」の左の"done"、falseなら右の""（空っぽ）になります。if (todo.isDone()) { "done" } else { "" } と同じ意味です。これで完了した行だけclass='done'が付き、取り消し線などの見た目になります。チェック欄の中の印も同じしくみで、完了なら「✓」、まだなら空っぽにしています。チェック欄を押すと/done、「削除」を押すと/deleteへ、そのTodoの番号（id）を付けて移動します。
+                        html += "<li class='" + (todo.isDone() ? "done" : "") + "'><a class='check' href='/done?id=" + todo.getId() + "' aria-label='完了を切り替え'>" + (todo.isDone() ? "✓" : "") + "</a><span class='title'>" + escapeHtml(todo.getTitle()) + "</span><a class='del' href='/delete?id=" + todo.getId() + "'>削除</a></li>"; // ★変更 1件分の行を足します。(todo.isDone() ? "done" : "")は条件演算子（if / elseを1行で書く方法）で、「?」の前の条件がtrueなら「:」の左の"done"、falseなら右の""（空っぽ）になります。if (todo.isDone()) { "done" } else { "" } と同じ意味です。これで完了した行だけclass='done'が付き、取り消し線などの見た目になります。チェック欄の中の印も同じしくみで、完了なら「✓」、まだなら空っぽにしています。チェック欄を押すと/done、「削除」を押すと/deleteへ、そのTodoの番号（id）を付けて移動します。
                     } // ★追加 くり返しはここまでです。
                     html += "</ul>"; // ★追加 一覧の終わり「</ul>」を足して閉じます。
                 } // ★追加 空かどうかの分かれ道はここまでです。
@@ -539,7 +539,7 @@ public class App { // Appクラス（処理をまとめるまとまり）です�
                     html += "<section class='trash'><h2>済フォルダ（" + trash.size() + "件）</h2><ul>"; // ★追加 済フォルダのまとまり（section）を始め、見出しに件数を出し、箇条書きを始めます。trash.size()は済フォルダの件数です。
                     for (Todo todo : trash) { // ★追加 済フォルダの中を1件ずつ取り出して、下の2行をくり返します。
                         long left = ChronoUnit.DAYS.between(LocalDate.now(), todo.getDeletedOn().plusDays(KEEP_DAYS)); // ★追加 消去されるまで、あと何日かを数えて変数leftに入れます。ChronoUnit.DAYS.between(A, B)は「日付Aから日付Bまで何日あるか」を数えます。Aは今日（LocalDate.now()）、Bは消去する日（入れた日にplusDays(KEEP_DAYS)で30日を足した日）です。longは、intより大きな数まで入る数の入れ物で、betweenがこの形で答えを返すので合わせています。
-                        html += "<li><span class='t'>" + todo.getTitle() + "</span><span class='left'>あと" + left + "日で消去</span><a href='/restore?id=" + todo.getId() + "'>戻す</a></li>"; // ★追加 1件分の行を足します。やることの文字、「あと◯日で消去」、そのTodoの番号を書き込んだ「戻す」ボタンを並べます。
+                        html += "<li><span class='t'>" + escapeHtml(todo.getTitle()) + "</span><span class='left'>あと" + left + "日で消去</span><a href='/restore?id=" + todo.getId() + "'>戻す</a></li>"; // ★追加 1件分の行を足します。やることの文字、「あと◯日で消去」、そのTodoの番号を書き込んだ「戻す」ボタンを並べます。
                     } // ★追加 くり返しはここまでです。
                     html += "</ul></section>"; // ★追加 箇条書きと済フォルダのまとまりを閉じます。
                 } // ★追加
