@@ -289,4 +289,4 @@ gemma4:12b（約7.6GB）は、メモリ8GBのMacには重すぎます。小さ�
    ```
    TODO_AI_MODEL=qwen3.5:4b java -cp ".:lib/*" App
    ```
-   ターミナルに「AIのモデル: qwen3.5:4b」と出れば切り替わっています。
+   Secretary の画面の下に「Ollama の qwen3.5:4b」と出れば切り替わっています。
