@@ -501,7 +501,7 @@ public class App { // Appクラス（処理をまとめるまとまり）です�
 
     // ===== ここから 秘書（/secretary） =====
     static final String OLLAMA_URL = "http://localhost:11434/api/generate"; // ★秘書 Macの中で動いているOllamaの窓口です。localhost（このMac自身）なので、メールの中身はMacの外に出ません。
-    static final String OLLAMA_MODEL = "gemma4:12b"; // ★秘書 使うモデルの名前です。名前にcloudの付かない、Macの中で動くモデルにします。
+    static final String OLLAMA_MODEL = System.getenv().getOrDefault("TODO_AI_MODEL", "gemma4:12b"); // ★秘書 使うモデルの名前です。ふだんはgemma4:12b（メモリ16GB向け）。メモリが8GBのMacでは、起動するときに TODO_AI_MODEL=qwen3.5:4b のように指定すると、小さいモデルに切り替わります。名前にcloudの付かない、Macの中で動くモデルを使います。
     static String secretaryMessage = ""; // ★秘書 最後に秘書がしたことを、画面に出すために覚えておく場所です。
     static String secretaryRaw = ""; // ★秘書 Ollamaが返した答えそのものを覚えておく場所です（うまく読めなかったときに、自分の目で確かめるためです）。
 
